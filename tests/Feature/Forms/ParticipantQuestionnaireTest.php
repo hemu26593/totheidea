@@ -8,6 +8,7 @@ use App\Domain\Forms\ParticipantQuestionnaire;
 use App\Domain\Forms\QuestionVisibility;
 use App\Domain\Forms\SubmissionService;
 use App\Enums\ActorSource;
+use App\Enums\AuditAction;
 use App\Enums\QuestionType;
 use App\Livewire\Admin\FormTemplates;
 use App\Livewire\Customers\Forms as FormsScreen;
@@ -27,10 +28,13 @@ use App\Models\Program;
 use App\Models\Question;
 use App\Models\QuestionOption;
 use App\Models\User;
+use App\Services\AuditLogger;
 use Database\Seeders\ParticipantQuestionnaireSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Livewire\Livewire;
+use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
@@ -343,18 +347,102 @@ class ParticipantQuestionnaireTest extends TestCase
     {
         $this->seedQuestionnaire();
 
-        $url = $this->enterCustomer('C-LINK')['url'];
+        $entered = $this->enterCustomer('C-LINK');
+        $url = $entered['url'];
         $token = $this->tokenFrom($url);
 
         $this->assertStringContainsString('/external/forms/', $url);
 
-        // The plaintext exists in the response and nowhere else: the grant row
-        // holds a hash, and the audit entry holds the scope.
+        // The grant row holds a hash of the token, never the token.
         $this->assertDatabaseMissing('access_grants', ['token_hash' => $token]);
+
+        $grant = AccessGrant::query()
+            ->where('customer_id', $entered['customer']->getKey())
+            ->sole();
+
+        $this->assertNotSame($token, (string) $grant->token_hash);
+
+        // The issue IS audited, and against THIS grant - the point is that the
+        // trail records the event, not that it records nothing. An assertion
+        // that only looked for an absence would still pass if the audit call
+        // were deleted outright.
+        $issued = AuditLog::query()
+            ->where('action', AuditAction::AccessGrantIssued)
+            ->where('auditable_type', $grant->getMorphClass())
+            ->where('auditable_id', $grant->getKey())
+            ->get();
+
+        $this->assertCount(1, $issued, 'Issuing a link is audited exactly once, against the grant.');
+
+        $recorded = array_keys((array) $issued->first()->new_values);
+        sort($recorded);
+
         $this->assertSame(
-            0,
-            AuditLog::query()->where('metadata', 'like', '%'.$token.'%')->count(),
+            ['ability', 'customer_id', 'enrollment_id', 'expires_at', 'max_uses', 'subject_id', 'subject_type'],
+            $recorded,
+            'The entry records the scope the link was issued for, and nothing else.'
         );
+
+        // And the plaintext reaches no audit row at all - not this entry, and
+        // not any of the others the same operation wrote (the customer, the
+        // contact, the enrolment, the batch assignment, the questionnaire
+        // grant). A single-entry check would miss a leak in a sibling.
+        $this->assertGreaterThan(1, AuditLog::query()->count(), 'Entering a customer writes several entries.');
+        $this->assertAuditTrailDoesNotContain($token);
+    }
+
+    /**
+     * The previous version of the assertion above queried a `metadata` column
+     * that does not exist on `audit_logs`, and it passed for four months.
+     *
+     * It passed only on SQLite, and only by accident: SQLite falls back to
+     * treating a double-quoted identifier it cannot resolve as a string
+     * literal, so `where "metadata" like '%<token>%'` compared the word
+     * "metadata" against the token, found no match, and reported the absence
+     * the test was hoping for. MySQL rejects the same query outright, which is
+     * the only reason anybody found out.
+     *
+     * So this test exists to keep the replacement honest. It writes a
+     * synthetic token three levels deep inside an audit value and proves the
+     * check fails - on whichever engine the suite is running against, because
+     * that is exactly the difference the original bug turned on.
+     */
+    #[Test]
+    public function the_leak_check_catches_a_token_buried_inside_an_audit_value(): void
+    {
+        // Synthetic, and in the shape the issuer produces (43 URL-safe
+        // characters). A test that proves a leak check can fail must never
+        // need, print or persist a real token to do it.
+        $synthetic = 'SyntheticLeakProbe-NotARealToken_0000000000';
+        $absent = 'SyntheticLeakProbe-NeverWrittenAnywhere_00';
+
+        app(AuditLogger::class)->log(
+            AuditAction::AccessGrantIssued,
+            null,
+            null,
+            ['scope' => ['delivery' => ['url' => 'https://example.test/external/forms/'.$synthetic]]],
+        );
+
+        $caught = null;
+
+        try {
+            $this->assertAuditTrailDoesNotContain($synthetic);
+        } catch (AssertionFailedError $failure) {
+            $caught = $failure;
+        }
+
+        $this->assertNotNull(
+            $caught,
+            'The leak check must fail when a token is nested inside an audit value.'
+        );
+
+        // The failure must name the entry without quoting the value it found,
+        // or a leak check becomes a way of printing leaked tokens.
+        $this->assertStringNotContainsString($synthetic, (string) $caught->getMessage());
+
+        // And it must still pass for a token that genuinely is not there, or
+        // it would be failing for some reason of its own.
+        $this->assertAuditTrailDoesNotContain($absent);
     }
 
     #[Test]
@@ -882,5 +970,46 @@ class ParticipantQuestionnaireTest extends TestCase
         $this->assertNotNull($url, 'The operator must be given a link to copy.');
 
         return basename((string) parse_url($url, PHP_URL_PATH));
+    }
+
+    /**
+     * Fail if $needle appears anywhere in any persisted audit row.
+     *
+     * Reads the RAW rows through the query builder rather than through the
+     * model, for two reasons. The JSON columns come back as the text that was
+     * actually written, so a token nested at any depth inside `old_values` or
+     * `new_values` is found without this helper having to know the shape of
+     * the payload. And every column is searched, not only the two intended to
+     * hold payloads, so a token that leaked into `actor_label`, `ip_address`
+     * or `user_agent` is caught too.
+     *
+     * The columns are stringified and joined rather than re-encoded as JSON,
+     * so nothing is escaped on the way and the comparison is against the bytes
+     * on disk. The failure message names offending entries by id and action
+     * only: a check for a leaked secret must not print the secret.
+     */
+    private function assertAuditTrailDoesNotContain(string $needle): void
+    {
+        $this->assertNotSame('', $needle, 'An empty needle would match every row.');
+
+        $offenders = [];
+
+        foreach (DB::table('audit_logs')->orderBy('id')->get() as $row) {
+            $haystack = implode("\x00", array_map(
+                static fn (mixed $value): string => is_scalar($value) ? (string) $value : '',
+                (array) $row,
+            ));
+
+            if (str_contains($haystack, $needle)) {
+                $offenders[] = (int) $row->id.':'.(string) $row->action;
+            }
+        }
+
+        $this->assertSame(
+            [],
+            $offenders,
+            'The issued plaintext token reached the audit trail. Offending entries (id:action): '
+            .implode(', ', $offenders)
+        );
     }
 }
