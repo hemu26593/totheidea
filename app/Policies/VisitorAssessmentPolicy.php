@@ -1,0 +1,71 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Policies;
+
+use App\Models\User;
+use App\Models\VisitorAssessment;
+
+/**
+ * Authorization for visitor assessments — the leads produced by the public
+ * health check (ADR-019).
+ *
+ * THERE IS NO create(), AND THAT IS DELIBERATE. An assessment is created by a
+ * visitor completing the public form, through VisitorAssessmentService, which
+ * takes no internal user at all. No member of staff creates one, so there is
+ * no ability to grant and nothing to authorize. Adding a create ability would
+ * invite an internal screen that fabricates leads.
+ *
+ * THERE IS NO SCOPING BY CUSTOMER, because a visitor assessment belongs to no
+ * customer. Customer isolation is about which business's data an actor may
+ * reach; these rows are about businesses that are not customers, so the rule
+ * that applies is the flat one: may this actor see the commercial pipeline at
+ * all. That question is `visitors.view`, which is its own permission rather
+ * than a reading of `customers.view` — the two audiences are genuinely
+ * different.
+ *
+ * NOTHING IS UPDATABLE OR DELETABLE. An assessment is what a visitor said, and
+ * its scores are what they were told. Editing either would make the record
+ * evidence of nothing. A correction, if one is ever needed, is a fresh
+ * assessment.
+ */
+class VisitorAssessmentPolicy
+{
+    public function viewAny(User $actor): bool
+    {
+        return $actor->can('visitors.view');
+    }
+
+    public function view(User $actor, VisitorAssessment $assessment): bool
+    {
+        return $actor->can('visitors.view');
+    }
+
+    /**
+     * Never. What a visitor answered is not editable by staff.
+     */
+    public function update(User $actor, VisitorAssessment $assessment): bool
+    {
+        return false;
+    }
+
+    /**
+     * Never, for anybody, Super Admin included. The row is the record that the
+     * assessment happened and of what was said about it.
+     */
+    public function delete(User $actor, VisitorAssessment $assessment): bool
+    {
+        return false;
+    }
+
+    public function forceDelete(User $actor, VisitorAssessment $assessment): bool
+    {
+        return false;
+    }
+
+    public function restore(User $actor, VisitorAssessment $assessment): bool
+    {
+        return false;
+    }
+}

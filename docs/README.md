@@ -61,7 +61,7 @@ cp .env.example .env
 php artisan key:generate
 touch database/database.sqlite
 php artisan migrate
-php artisan db:seed          # roles, permissions, the Super Admin, the questionnaire
+php artisan db:seed          # roles, permissions, the Super Admin, the two instruments
 npm install
 npm run build
 ```
@@ -84,6 +84,24 @@ immutable, because submissions bind to it as the record of what was asked. If
 the questionnaire needs to change, author the next version on **Form
 templates** and publish it; outstanding links keep asking the version they were
 issued against.
+
+`db:seed` also publishes the client's second instrument — the **Manufacturing
+Business Health Check 360°**, seven departments of five questions each, which a
+visitor answers about their own business. It too can be run on its own, and is
+safe to run again:
+
+```bash
+php artisan db:seed --class=ManufacturingHealthCheckSeeder
+```
+
+It publishes once and then refuses: an already-published version is left exactly
+as it is, so assessments keep the wording and the scoring scheme they were
+assessed against. The 35 questions, their departments and their stages live in
+`App\Domain\Visitors\ManufacturingHealthCheck`, in application code — nothing
+in production reads a spreadsheet. Changing the instrument means authoring the
+next version, never editing published rows. The seeder attributes the
+publication to a user, so it does nothing at all if no user exists yet; it runs
+after `SuperAdminSeeder` for that reason.
 
 **Giving a participant their questionnaire.** Creating a customer in a batch
 issues their link and shows it on the customer's page, once — the plaintext
@@ -274,6 +292,49 @@ external participation happens through scoped, expiring access grants.
 Authorize on `mount()` **and** in every action. A public method on a Livewire
 component is an HTTP endpoint whatever the rendered page offers, so
 `@can` in a template hides a button and authorizes nothing.
+
+## Visitors and leads
+
+The **Manufacturing Business Health Check 360°** is a lead-generation
+instrument, answered by a visitor about their own manufacturing business. A
+visitor is **not** a customer: answering it creates no customer, no enrolment,
+no batch assignment and no access grant, and nothing in the module can attribute
+an assessment to a customer — `VisitorAssessmentService` accepts no `Customer`,
+`Enrollment`, `User` or `AccessGrant`, so there is no parameter through which it
+could happen. ADR-019 records why it has its own five tables rather than reusing
+the customer form engine.
+
+| Piece | Where |
+|---|---|
+| The canonical 35 questions, scale and caveat | `App\Domain\Visitors\ManufacturingHealthCheck` |
+| Answer validation (0–5, every question, nothing preselected) | `App\Domain\Visitors\RatingSheet` |
+| Deterministic scoring, pure | `App\Domain\Visitors\HealthCheckScorer` |
+| The only writer of assessments, ratings and scores | `App\Domain\Visitors\VisitorAssessmentService` |
+| Bands | `App\Enums\HealthBand`, `DepartmentPriority`, `StageInterpretation` |
+
+Scoring follows the client's own workbook formulas: a department total out of 25
+(0–9 High, 10–17 Medium, 18–25 Maintain), a stage total out of 35 across all
+seven departments (0–13 Needs attention, 14–24 Improve consistency, 25–35
+Strong), and an overall total out of 175 (0–35 Critical, 36–70 Weak, 71–105
+Developing, 106–140 Good, 141–175 Excellent). Scores are stored as integers and
+bands are computed from those integers; a percentage is derived for display
+only, from the applicable denominator, and is never stored. The workbook's own
+caveat travels with the instrument: these are proposed internal assessment
+bands, not industry benchmarks.
+
+An assessment is a record of what a visitor said, so it is never rewritten.
+There is no draft state — a row exists only once all 35 ratings have been
+validated — and the model refuses an update or a delete whoever attempts it,
+including a Super Admin, because `Gate::before` would otherwise grant it. A
+correction is a fresh assessment; a re-score appends.
+
+Reading leads needs `visitors.view`, which Admin and Staff hold. There is no
+ability to create one internally: visitors create their own.
+
+**This phase has no UI.** No route, no screen and no public link exist yet —
+the only unauthenticated surface in the application is still the two external
+form routes. Report generation and approval are later phases; a draft will go
+through the same generator-is-not-approver invariant as ADR-014, not around it.
 
 ## Deploying to production
 

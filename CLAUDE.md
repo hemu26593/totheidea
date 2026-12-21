@@ -93,8 +93,9 @@ For every major feature:
 The repository contains the Laravel technical foundation, **authentication and
 role-based authorization** (ADR-007 … ADR-014), the **complete BMP domain layer**
 (all 42 tables, their models, services and policies), the **internal staff
-application UI** built on top of it, and the **external participant form
-surface** (ADR-015).
+application UI** built on top of it, the **external participant form
+surface** (ADR-015), and the **visitor health-check domain** (ADR-019), which
+has no UI yet.
 
 Programme entry is one action (ADR-016). Every customer here is already a
 confirmed customer, so creating one, entering the person we deal with and
@@ -145,6 +146,26 @@ condition is unmet is not shown, is not an outstanding required answer, and has
 any stored answer cleared by `SubmissionService::pruneHiddenAnswers()`. Do not
 grow it into an expression language.
 
+The **Manufacturing Business Health Check 360°** (ADR-019) is a lead-generation
+instrument with its own five tables, published by `ManufacturingHealthCheckSeeder`
+from the canonical definition in `App\Domain\Visitors\ManufacturingHealthCheck`.
+A **visitor is not a customer**: answering it creates no customer, enrolment,
+batch assignment or access grant, no visitor table carries a `customer_id` or an
+`enrollment_id`, and `VisitorAssessmentService` accepts no `Customer`,
+`Enrollment`, `User` or `AccessGrant` — the signature is the guarantee. Do not
+reuse `form_submissions`, `ai_generations` or a customer form template for a
+visitor: each requires an owner that a visitor does not have, and inventing one
+is the thing this module exists not to do.
+
+Its scoring is deterministic application code and its three band sets are the
+client's own workbook formulas, so unlike the heat-map bands they are
+implemented rather than deferred. Scores are integers, bands are computed from
+those integers, and a percentage is derived for display only — never stored.
+Every question requires an integer 0–5, zero is a valid answer, a blank is a
+validation error, and nothing supplies a default. An assessment is never
+rewritten or deleted: that is enforced on the model, not only in the policy,
+because `Gate::before` would otherwise grant a Super Admin the update.
+
 Livewire components are the whole UI layer. They call domain services and never
 reimplement a rule: a screen that computes a figure the domain does not compute
 is a bug, not a feature.
@@ -169,6 +190,14 @@ an answer to any of them:
   are categorical, no mapping has been defined for Stable / Growing / Scaling /
   Expansion Ready or Operator / Manager / Leader / Visionary, and no readiness
   figure is computed or displayed anywhere.
+- **Any visitor-facing surface.** The health check has no route, no screen, no
+  public URL and no QR code yet. The only unauthenticated surface in the
+  application is still the two external form routes.
+- **Visitor report generation and approval.** No builder, no draft, no
+  artifact. When it is built, a draft is requested by one authorized user and
+  approved by a different one, as ADR-014 requires — `ai_generations` cannot be
+  reused for it, because it demands a customer and a requester a visitor does
+  not have.
 
 ### Livewire naming trap
 

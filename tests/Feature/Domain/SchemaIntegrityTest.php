@@ -90,6 +90,24 @@ class SchemaIntegrityTest extends TestCase
         'cache', 'cache_locks', 'jobs', 'job_batches', 'failed_jobs', 'migrations',
     ];
 
+    /**
+     * The visitor module's tables (ADR-019).
+     *
+     * NOT BMP TABLES, and listed separately for that reason. They hold leads,
+     * not participants: none of them carries a customer_id or an
+     * enrollment_id, which is asserted below and is the whole point of their
+     * being separate from the form engine.
+     *
+     * @var array<int, string>
+     */
+    private const VISITOR_TABLES = [
+        'visitor_assessment_versions',
+        'visitor_assessment_questions',
+        'visitor_assessments',
+        'visitor_assessment_ratings',
+        'visitor_assessment_scores',
+    ];
+
     /** @var array<int, string> */
     private const LATER_PHASE_TABLES = [
         // Deferred client decisions - these must not appear at all.
@@ -231,9 +249,39 @@ class SchemaIntegrityTest extends TestCase
         $unexpected = $all
             ->reject(fn (string $t): bool => in_array($t, self::BMP_TABLES, true))
             ->reject(fn (string $t): bool => in_array($t, self::FOUNDATION_TABLES, true))
+            ->reject(fn (string $t): bool => in_array($t, self::VISITOR_TABLES, true))
             ->values();
 
         $this->assertSame([], $unexpected->all(), 'No table beyond the current phase may exist.');
+    }
+
+    #[Test]
+    public function the_visitor_module_adds_exactly_five_tables_and_none_of_them_owns_customer_data(): void
+    {
+        $this->assertCount(5, self::VISITOR_TABLES);
+
+        foreach (self::VISITOR_TABLES as $table) {
+            $this->assertTrue(Schema::hasTable($table), "Visitor table [{$table}] is missing.");
+
+            $columns = Schema::getColumnListing($table);
+
+            // A visitor is a lead, not a participant (ADR-019). There is no
+            // column to join a lead to a business on, which is what makes the
+            // separation structural rather than a convention.
+            $this->assertNotContains('customer_id', $columns, "[{$table}] must not name a customer.");
+            $this->assertNotContains('enrollment_id', $columns, "[{$table}] must not name an enrolment.");
+        }
+
+        // And the BMP tables gained nothing pointing the other way.
+        foreach (self::BMP_TABLES as $table) {
+            foreach (Schema::getColumnListing($table) as $column) {
+                $this->assertStringNotContainsString(
+                    'visitor_assessment',
+                    $column,
+                    "[{$table}.{$column}] would tie a participant record to a lead.",
+                );
+            }
+        }
     }
 
     #[Test]

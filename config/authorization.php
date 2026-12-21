@@ -131,6 +131,15 @@ return [
             'access_grants.revoke',
         ],
 
+        'Visitors and leads' => [
+            // The Manufacturing Business Health Check 360°. A visitor is a
+            // lead, not a customer (ADR-019), so this is its own permission
+            // rather than a reading of customers.view: somebody may be
+            // entitled to see participants without being entitled to see the
+            // commercial pipeline, and the reverse.
+            'visitors.view',
+        ],
+
         'Documents and notes' => [
             'documents.manage',
             'notes.manage',
@@ -239,6 +248,8 @@ return [
             'access_grants.issue',
             'access_grants.revoke',
 
+            'visitors.view',
+
             'documents.manage',
             'notes.manage',
             'notes.view_internal',
@@ -311,6 +322,11 @@ return [
 
             'access_grants.issue',
             'access_grants.revoke',
+
+            // Staff runs the consultation a health check leads to, so it reads
+            // leads. Export stays behind reports.export, which Staff does not
+            // hold.
+            'visitors.view',
 
             'documents.manage',
             'notes.manage',

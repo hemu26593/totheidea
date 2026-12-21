@@ -926,3 +926,181 @@ and the screen says why no link was created.
 questionnaire too. The demonstration dataset therefore contains six forms -
 five demonstration instruments and the client's real one - and its customers
 hold genuinely issued links rather than fabricated tokens.
+
+---
+
+## ADR-019: Visitors are not customers, and the health check is not a customer form
+
+**Status:** Accepted
+**Date:** 2026-12-21
+
+### Context
+
+The client runs a public-facing instrument, the **Manufacturing Business Health
+Check 360°**, as a lead-generation exercise. A manufacturer answers 35 rated
+questions from a permanent public URL or QR code, without an account and without
+any prior relationship, and the business gets back an internally reviewed
+report. The person answering is a *visitor*: someone who may never become a
+customer, and who must not be treated as one by the act of answering.
+
+Two source files define the instrument, and both were supplied by the client:
+
+- `TotheIdea_Google_Form_Question_Bank.csv` — the exact wording and order of the
+  35 questions, as a linear scale from 0 ("Not available") to 5 ("Excellent").
+- `TotheIdea_Manufacturing_Health_Check_360.xlsx` — the visitor fields, the
+  rating labels, the scoring formulas and the dashboard interpretations.
+
+The two were compared row by row before any code was written. They agree
+exactly: same department, same stage, same question text, same order, including
+the en dash in question 35. Neither file is read at runtime.
+
+The application already has a form engine (ADR-015, ADR-018), a scoring service,
+an AI generation + approval pipeline (ADR-014) and a report artifact layer. The
+question was whether a visitor assessment is one more thing that engine does.
+
+It is not, and the obstruction is structural rather than stylistic:
+
+1. **`form_submissions` requires both an enrolment and a customer.**
+   `enrollment_id` and `customer_id` are each NOT NULL with RESTRICT. A visitor
+   has neither. Recording one there means inventing a customer and an enrolment
+   for somebody who has not bought anything — exactly the fabrication that
+   `Enrollment`'s own ADR-017 exists to prevent.
+2. **A global form template is offered to every customer.**
+   `Livewire\Customers\Forms::availableTemplates()` returns every global
+   template with a published version. A visitor instrument published there would
+   appear on every customer's Forms tab and be issuable as a customer access
+   grant, which is the opposite of what it is for.
+3. **`questions` has one axis, and the health check has two.** Questions belong
+   to a section; the health check's questions belong to a *department* and a
+   *stage*, and a stage total aggregates across all seven departments. The
+   second axis would have to be smuggled into `bank_key` or `skill_area_id` and
+   parsed back out at scoring time — a scoring rule hidden in a string.
+4. **`ScoringService` writes `submission_scores`**, which are keyed to those
+   customer-bound submissions, so the scoring half could not be reused either.
+
+### Decision
+
+**The visitor module has its own five tables and shares none of the
+customer-owned ones.** `visitor_assessment_versions`,
+`visitor_assessment_questions`, `visitor_assessments`,
+`visitor_assessment_ratings` and `visitor_assessment_scores`. Not one of them
+carries a `customer_id`, an `enrollment_id`, a `batch_id` or an
+`access_grant_id`, and no BMP table gained a column pointing the other way.
+`VisitorAssessment` has no `customer()`, `enrollment()`, `batch()` or
+`accessGrant()` relation — not an omission, an invariant, and
+`VisitorIsolationTest` asserts the absence of each by schema introspection and
+by reflection, because a deliberate absence that nothing checks is a comment.
+
+The separation is also carried in the signatures: `VisitorAssessmentService`
+accepts no `Customer`, no `Enrollment`, no `User` and no `AccessGrant`. There
+is no parameter through which a visitor assessment could be attributed to a
+customer, so the rule cannot be broken by a caller passing the wrong thing.
+
+**What is reused is the conventions, not the tables.** A published version is
+immutable and refuses to be rewritten or deleted, exactly as `FormVersion` does.
+Positions are unique within a version. An answered version is RESTRICT, never
+cascade. Scores go through a `writeThrough()` gate that only the owning service
+opens, and are append-only, exactly as `SubmissionScore` is. The seeder is
+idempotent by refusal, exactly as `ParticipantQuestionnaireSeeder` is. One rule,
+one implementation — the five stages are `ProductivityStage`, the enum the BMP
+domain already declares, not a second copy of the same five words.
+
+**The instrument lives in code and is published by a seeder.**
+`ManufacturingHealthCheck` holds the canonical definition — all 35 questions
+with their department and stage — as application code, and
+`ManufacturingHealthCheckSeeder` publishes it from `DatabaseSeeder`. Production
+never reads a spreadsheet: the workbook and the CSV are source documents that
+were compared, transcribed once and verified against the stored rows, and they
+are not deployed. Running the seeder again publishes nothing: an already
+published version is left exactly as it is, and existing assessments therefore
+keep the wording and the scoring scheme they were assessed against.
+
+**Scoring is deterministic application code, and the bands are implemented
+rather than deferred.** `HealthCheckScorer` is pure: no database, no clock, no
+request. It groups each rating by the question's *own* department and stage,
+never by position arithmetic, so a question filed under the wrong heading
+changes the answer rather than hiding. The three band sets come from the
+client's own workbook formulas, verbatim:
+
+- department total /25 — `0–9` High, `10–17` Medium, `18–25` Maintain
+- stage total /35 — `0–13` Needs attention, `14–24` Improve consistency,
+  `25–35` Strong
+- overall total /175 — `0–35` Critical, `36–70` Weak, `71–105` Developing,
+  `106–140` Good, `141–175` Excellent
+
+This is the difference between this module and the heat-map bands that
+`ScoringService::bandFor()` still refuses to guess: there, no mapping exists and
+inventing one would be inventing the client's product; here, the client defined
+the thresholds themselves and the application implements what they wrote.
+Scores are stored as integers, bands are computed from those integers, and a
+percentage is derived from the applicable denominator for display only —
+`percentage()` is a method on `ScoreLine` and `VisitorAssessmentScore`, and
+there is no percentage column anywhere.
+
+The workbook's own caveat travels with the instrument, as
+`ManufacturingHealthCheck::CAVEAT`: these are proposed internal assessment
+bands, not industry benchmarks, and a score indicates self-reported system
+maturity, not an audit certification.
+
+**Every question requires an integer from 0 to 5, and nothing is preselected.**
+`RatingSheet` refuses a missing answer, a null, an empty string, a non-integer,
+anything out of range, and any rating for a question outside the version — and
+it does so *before* the transaction opens, so an incomplete submission writes
+nothing at all rather than a partial row. Zero is a valid answer and a blank is
+not nought; the refusal says so, because the two are different claims about a
+business. No default, no preselected value, no `DEFAULT_RATING` constant exists
+for a UI to inherit.
+
+**An assessment is a record, so it is never rewritten.**
+`visitor_assessments` has no `status` column and no draft state: a row exists
+only once 35 validated ratings have been accepted. The model refuses `updating`
+and `deleting` outright. This is enforced on the model and not only in the
+policy, because `Gate::before` grants a Super Admin every ability outside
+`authorization.guarded_abilities` — the policy alone would not stop one, and
+`VisitorIsolationTest` records that fact rather than wishing it away. A
+correction is a fresh assessment. A re-score appends.
+
+**Reading leads is its own permission.** `visitors.view` is a new permission in
+`config/authorization.php`, held by Admin and Staff and resolved for Super Admin
+through `Gate::before`. It is not a reading of `customers.view`, because a
+visitor is not a customer and the two audiences will not stay aligned. Export
+stays behind `reports.export`, which Staff does not hold. There is no `create`
+ability on `VisitorAssessmentPolicy`: visitors create their own assessments, and
+no internal user enters a lead on their behalf.
+
+### Consequences
+
+The BMP domain's own guards had to be made aware of the new tables, and each was
+made *stricter* in the process rather than merely wider:
+`SchemaIntegrityTest` now names the five visitor tables in a `VISITOR_TABLES`
+allowlist and separately asserts that none of them owns customer data, so "no
+table beyond the current phase may exist" still holds; `DomainVocabularyTest`
+asserts the exact enum filenames instead of counting them; and `ScoringTest`
+asserts per gate which service opens it, instead of tallying the files that
+mention `writeThrough(`.
+
+**The AI pipeline cannot be reused as it stands, and must not be bent to fit.**
+`ai_generations.customer_id` is NOT NULL ("there is no unscoped generation") and
+`generated_by` is NOT NULL ("an external access grant can never invoke it").
+Drafting a visitor report through that table would require a dummy customer or a
+fabricated requester, and both are refused. A later phase therefore needs a
+parallel provenance record for visitor report drafts, which **reuses ADR-014's
+invariant rather than weakening it**: the user who requests a draft can never be
+the user who approves it, `approve` stays in `guarded_abilities` so
+`Gate::before` cannot bypass it, and the approval row stays unique per draft. A
+visitor report becomes downloadable only once an authorized reviewer has
+approved it; nothing is published to anyone on the model's say-so.
+
+`report_artifacts` *is* reusable: it is already polymorphic on
+`subject_type`/`subject_id` with a nullable `generated_by`, so a visitor
+assessment can be its subject and an unattributed artifact is already a valid
+state. `ReportScope::customerIdFor()` fails closed on an unknown subject type,
+which is the correct default; extending it for a subject that has no owning
+customer is a deliberate change to make when that phase is built, not a
+side-effect of this one.
+
+This phase registers no route and no screen, and `VisitorIsolationTest` asserts
+that: the only unauthenticated surface in the application is still the two
+external form routes of ADR-015. The public URL and the QR code are a later
+phase, and when they arrive the token is not the authority — there is nothing to
+authorize, because a visitor assessment grants access to nothing.
