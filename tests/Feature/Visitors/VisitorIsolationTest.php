@@ -414,7 +414,11 @@ class VisitorIsolationTest extends TestCase
             ->filter(fn ($route): bool => str_starts_with((string) $route->uri(), 'visitors'))
             ->values();
 
-        $this->assertCount(3, $internal, 'Expected the list, the QR download and the detail screen.');
+        $this->assertCount(
+            4,
+            $internal,
+            'Expected the list, the QR download, the detail screen and the report download.',
+        );
 
         foreach ($internal as $route) {
             $middleware = $route->gatherMiddleware();

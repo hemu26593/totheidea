@@ -1480,3 +1480,157 @@ request paths logs these URLs too. That is a real exposure and a separate
 surface, with its own owner and its own fix, and nothing in this decision
 should be read as a claim about it. The claim here is about application session
 storage only.
+
+---
+
+## ADR-023: A visitor report is drafted by a model, settled by a person, and rendered from figures the model never saw
+
+**Status:** Accepted
+**Date:** 2026-12-21
+
+### Context
+
+ADR-019 and ADR-020 end at a scored, immutable assessment and three internal
+screens. The remaining ask is the part a consultant actually carries into a
+meeting: a written interpretation of those scores, reviewed by someone, as a
+PDF and a PowerPoint.
+
+Three things made this awkward to bolt onto what already existed.
+
+**`ai_generations` cannot hold it.** That table requires a customer and a
+requesting user. A visitor has neither, and ADR-019's whole point is that
+inventing one is the mistake this module exists not to make. The same applies
+to `report_artifacts`, which carries customer `ReportScope` ownership.
+
+**The model must not be the source of any number.** CLAUDE.md's AI rule 2 is
+not a style preference here: the scores are the client's own workbook formulas,
+already computed deterministically, and a report that quietly re-derived them
+in prose would be wrong in a way nobody would notice until a meeting.
+
+**Two files must say the same thing.** A PDF and a deck rendered independently
+from the same database will drift the moment either is edited.
+
+### Decision
+
+**Three tables of its own.** `visitor_report_versions`,
+`visitor_report_approvals` and `visitor_report_artifacts`. A version belongs to
+an assessment and to the instrument version that was answered; it carries no
+`customer_id`, no `enrollment_id` and no `access_grant_id`, and its
+`requested_by` is nullable because an automatic draft has no staff member to
+credit. `VisitorReportService` accepts no `Customer`, `Enrollment` or
+`AccessGrant` — the signature is the guarantee, exactly as it is for
+`VisitorAssessmentService`.
+
+**The figures are snapshotted onto the version before the provider is called,
+and both exports read that snapshot.** `VisitorReportFigures` is assembled from
+the stored scores, not recomputed, written into an immutable `figures` column
+(the model throws on any attempt to change it), and handed to
+`VisitorReportPdf` and `VisitorReportPptx` alike. The two files agree because
+there is one set of numbers, not two renderings of a query. Formatting that
+both files do — the readable assessment date, for instance — lives on the
+figures for the same reason.
+
+**The model is asked for prose and nothing else.** `VisitorReportPrompt`'s
+schema contains no `integer` and no `number` field anywhere: an executive
+summary, findings and actions per department, a sentence per stage, and
+consultation questions. A test asserts the absence, because a numeric field
+added later would be the whole failure mode reintroduced quietly.
+
+**Every finding must cite questions, and the citations are checked.**
+`VisitorReportValidator` runs the schema, then cross-checks that each of the
+seven departments and five stages appears exactly once, and that every
+`question_refs` entry parses, exists in *this* instrument version, and belongs
+to the department it was cited under. It also refuses output carrying a
+currency amount, an ROI or payback claim, an industry benchmark, a percentile
+or a peer-group comparison — the five things the brief forbids and a model will
+otherwise supply unprompted. A violation fails the draft; it does not get
+edited into shape.
+
+**References are positions, never ids.** A question is `Q7` because it is the
+seventh question of the published version. No primary key, no token and no
+identifying field reaches the provider: not the visitor's name, the company
+name, the email, the mobile, the city, or the submitting IP. The non-identifying
+profile that does go — industry, turnover range, employee count, years in
+operation — goes inside a block the instructions name as data. The business
+name is joined to the report locally, at render time.
+
+**Two failure classes, handled differently.** A transport failure escapes
+`fulfil()` so the queue retries it while the row stays `pending`; the job's
+`failed()` hook settles it as `failed` once the attempts are spent. A refusal,
+an unconfigured provider or output that fails validation settles immediately,
+because retrying those changes nothing. Either way the assessment, its answers
+and its scores are untouched, and authorized staff can ask for another version.
+
+**Drafting is queued after the transaction commits.**
+`VisitorAssessmentRecorded` implements `ShouldDispatchAfterCommit`, so a
+rolled-back submission queues nothing, and the visitor sees the existing
+confirmation whatever the provider is doing. A listener, rather than a call in
+the controller, so every recording path drafts.
+
+**Duplicates are prevented by a UNIQUE index**, as they are on the public form:
+`idempotency_key` is derived from the assessment for an automatic draft and
+from the assessment plus the next version number for a manual one, the write
+catches `UniqueConstraintViolationException` and returns the winner, and
+`fulfil()` refuses any version that is not `pending`. A double-click, a retried
+POST and a redelivered job all converge on one row.
+
+**Existing assessments are not touched by deployment.** The migrations create
+three tables and do nothing else — asserted by a test that reads them — so
+nothing historical is sent anywhere when they run. A historical assessment gets
+a report when an authorized person presses Generate on its detail screen, and
+that request is recorded as `staff`-initiated against them.
+
+**The no-self-approval rule is enforced three times over.**
+`VisitorReportVersionPolicy::approve()` refuses a decider who requested the
+version; `VisitorReportApprovalService` checks it again; and
+`VisitorReportApproval` refuses the row on `creating`. `approve` is already in
+`authorization.guarded_abilities`, so `Gate::before` does not reach it and a
+Super Admin is bound by it too — a test asserts precisely that.
+
+**Export and download are separate permissions.** Producing a file asks
+`reports.export`; fetching one that already exists asks `reports.view`. Staff
+hold the second and not the first, which is the existing data-exfiltration
+boundary and not a new one. Downloads are authenticated, authorized on the
+record, private (`no-store`, `nosniff`, `attachment`), checksum-verified on the
+way out, and audited. A visitor is told what they were always told: that their
+assessment was submitted.
+
+**Neither export adds a PHP extension.** The PDF extends the existing
+dependency-free `SimplePdfDocument`; the `.pptx` is written by
+`ZipPackage`, a deterministic PKZIP writer that deflates with `gzdeflate` where
+zlib is present and stores the entry where it is not. `ext-zip` and `ext-gd`
+are **not** required, which is what makes this deployable on the shared host
+the application already runs on. The only configuration a deployment adds is
+`OPENAI_API_KEY` and, optionally, `OPENAI_MODEL`.
+
+### Consequences
+
+Pointing visitor reports at OpenAI does not move the customer-facing AI
+integration with it: `AppServiceProvider` resolves `AiProvider` from
+`ai.provider` for everything, and a contextual binding resolves it from
+`ai.visitor_reports.provider` for `VisitorReportService` alone. Two keys, two
+bindings, one seam.
+
+Two details of the OpenAI Responses API were checked against the published
+OpenAPI specification rather than recalled, and both would have been bugs. The
+`output_text` field is marked as supported in the Python and JavaScript SDKs
+only and does not appear in a raw HTTP response, so the text is walked out of
+`output[]`; and `store` defaults to **true**, retaining the response for at
+least thirty days, so the provider sends `store: false` unless configured
+otherwise. One thing could not be verified: strict mode's JSON-Schema subset is
+documented only on a guide page this environment cannot reach, so the
+projection in `OpenAiResponsesProvider::strictSchema()` is deliberately
+conservative — every object closed, every property required, length keywords
+dropped — and `strict` itself is configurable.
+
+Version history is preserved rather than overwritten. Regenerating creates
+version *n+1* and leaves an approved version *n* approved and downloadable;
+every artifact and every filename names the version it belongs to. A decided
+version can never be reopened, and no version can be deleted, enforced on the
+model because `Gate::before` would otherwise hand a Super Admin the update.
+
+What a visitor report still does not do: it does not reach the visitor. There
+is no public link, no email attachment, and no score on the confirmation page.
+That is not an oversight to be fixed later without a decision — it is the
+boundary ADR-019 drew, and a lead-generation instrument that tells the lead its
+own answer has given away the consultation.

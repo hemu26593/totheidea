@@ -426,11 +426,129 @@ deleted and no existing column changes meaning.
 7. Submit once as a colleague — same company, same office number, a different
    email. The list shows **Possible repeat**, and the detail screen offers
    *Confirm* and *Dismiss*. Dismiss it: the earlier assessments are unchanged.
-8. Sign out and open `/visitors` and `/visitors/1`. Both redirect to sign-in. A
+8. With a queue worker running, open the first lead. The **Health check report**
+   panel moves from *Drafting* to *Awaiting approval*. Approve it as a different
+   user from the one who requested it, then download both files. The business
+   name, the overall score out of 175, the band and every department score must
+   read the same in the PDF and in the deck.
+9. Sign out and open `/visitors` and `/visitors/1`. Both redirect to sign-in. A
    user without `visitors.view` gets 403.
 
-Report generation and approval are a later phase; a draft will go through the
-same generator-is-not-approver invariant as ADR-014, not around it.
+### The health check report (ADR-023)
+
+When an assessment is recorded, a draft report is queued — **after** the
+database transaction commits, so a rolled-back submission queues nothing and
+the visitor sees the confirmation whatever the provider is doing. A model
+writes the interpretation; every number, percentage, band and priority comes
+from the figures the application computed and snapshotted onto the version
+before the provider was called. The PDF and the PowerPoint read that same
+snapshot, which is why they agree.
+
+**Configuration.** Two variables, both server-side:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | *(none)* | Required. Without it a draft settles as **Draft failed** with a readable reason, and the answers and scores are untouched. |
+| `OPENAI_MODEL` | `gpt-6.3-astra` | The model to ask. |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Override for a proxy or a compatible endpoint. |
+| `OPENAI_MAX_OUTPUT_TOKENS` | `8192` | Upper bound on one response. |
+| `OPENAI_STORE_RESPONSES` | `false` | The Responses API retains responses for 30 days by default. This application says no. |
+| `OPENAI_STRICT_SCHEMA` | `true` | Send the schema as a strict JSON schema. |
+| `AI_VISITOR_REPORT_PROVIDER` | `openai` | Which provider drafts visitor reports. Independent of `AI_PROVIDER`, which the customer-facing integration uses. |
+| `AI_VISITOR_REPORT_QUEUE` | `AI_QUEUE`, else the default queue | Which queue the drafting job goes on. |
+| `AI_VISITOR_REPORT_TRIES` | `3` | Attempts before a transport failure is settled as failed. |
+| `VISITOR_REPORTS_DISK` | `REPORTS_DISK`, else `local` | Where the generated files are stored. Must be a **private** disk. |
+
+**A queue worker must be running**, or drafts sit at *Drafting*:
+
+```bash
+php artisan queue:work --queue=ai,default
+```
+
+**Generating and downloading a report**, from the menu:
+
+1. **Operations → Visitors & leads**, then open a lead.
+2. The **Health check report** panel shows the current state. For an assessment
+   recorded before this feature existed, it offers **Generate report** — nothing
+   historical is sent anywhere by running the migrations.
+3. When the worker finishes, the panel shows **Awaiting approval** with the
+   drafted summary, the per-department findings and their question citations.
+4. A **different** authorized user presses **Approve** (or **Reject**, with a
+   remark). The person who asked for the draft cannot approve it — including a
+   Super Admin, because `approve` is a guarded ability.
+5. **Download PDF** and **Download PowerPoint** appear on the approved version.
+   Both are authenticated, authorized on the record, and audited.
+
+**Permissions.** Generating asks `ai.analysis.generate`; approving asks
+`ai.forms.approve`; producing a file asks `reports.export`; fetching one that
+already exists asks `reports.view`. Staff hold `reports.view` and not
+`reports.export`, which is the existing data-exfiltration boundary.
+
+**What the visitor gets: nothing new.** No score, no band, no email attachment
+and no public link. The confirmation page is the one it always was.
+
+**No PHP extension is added.** The PDF extends the dependency-free writer the
+customer reports already use; the `.pptx` is written by a hand-rolled
+deterministic ZIP writer that deflates through `gzdeflate` where zlib is
+present and stores the entry where it is not. `ext-zip` and `ext-gd` are not
+required.
+
+### Smoke-testing a real OpenAI call
+
+**No live call has been made from this repository.** Every automated test binds
+a provider double, and the test suite would fail rather than reach the network.
+The transport is verified against the published OpenAPI specification — the
+endpoint, the auth header, the `text.format` nesting, how `output[]` is walked,
+how a refusal and an incomplete response are reported, and that the key never
+reaches an exception message — but a specification is not a server, so run this
+once on a machine that has a key.
+
+Do this on a scratch database. **Never paste a key into a chat, a ticket or a
+commit** — put it in `.env`, which is not in version control.
+
+```bash
+# 1. In .env, on the machine that holds the key:
+#      AI_VISITOR_REPORT_PROVIDER=openai
+#      OPENAI_API_KEY=<the key>
+#      OPENAI_MODEL=<the model you intend to use in production>
+#      QUEUE_CONNECTION=database
+php artisan config:clear
+
+# 2. A scratch database, so nothing real is touched.
+php artisan migrate:fresh --seed
+
+# 3. A worker in one terminal.
+php artisan queue:work --queue=ai,default -v
+```
+
+Then, in a browser:
+
+1. Open `/health-check`, fill the four contact fields with **fictional**
+   details, answer all 35 questions and submit. You should see only the
+   confirmation.
+2. Watch the worker. `DraftVisitorReportJob` should run and finish without an
+   exception.
+3. Open the lead under **Operations → Visitors & leads**. The panel should read
+   **Awaiting approval**, and the drafted text should refer to the answers you
+   actually gave — a business that budgets annually but rates product-wise
+   costing poorly should get a costing recommendation, and each finding should
+   cite question numbers that belong to that department.
+4. Check `visitor_report_versions` for `provider`, `model_identifier` and
+   `tokens_used`. A non-null `tokens_used` is the proof that a real response
+   came back.
+5. Approve it as a second user and download both files.
+
+**If it fails**, the panel shows the reason and nothing is lost:
+
+| What you see | What it means |
+| --- | --- |
+| `[OPENAI_API_KEY] is not set` | The key did not reach the running process. `config:clear`, and check the worker was restarted after the `.env` change — a worker holds the old configuration. |
+| `HTTP 401 (invalid_request_error, invalid_api_key)` | The key is wrong or revoked. The key itself is never written to the message or the log. |
+| `HTTP 404` naming the model | `OPENAI_MODEL` is not a model this account can call. |
+| A validation failure listing violations | The response came back but did not conform — a citation outside the department, a missing department, or an invented figure. The raw output is kept on the version so you can read what arrived. |
+
+Press **Retry** on the lead once the cause is fixed. Each attempt is a new
+version, so what failed stays on the record.
 
 ## Deploying to production
 

@@ -95,7 +95,9 @@ role-based authorization** (ADR-007 … ADR-014), the **complete BMP domain laye
 (all 42 tables, their models, services and policies), the **internal staff
 application UI** built on top of it, the **external participant form
 surface** (ADR-015), the **visitor health-check domain** (ADR-019) and its
-**public form, QR code and internal leads screens** (ADR-020).
+**public form, QR code and internal leads screens** (ADR-020), and the
+**visitor health-check report** — drafted by a model, approved by a person and
+exported as a PDF and a PowerPoint (ADR-023).
 
 Programme entry is one action (ADR-016). Every customer here is already a
 confirmed customer, so creating one, entering the person we deal with and
@@ -237,6 +239,51 @@ Livewire components are the whole UI layer. They call domain services and never
 reimplement a rule: a screen that computes a figure the domain does not compute
 is a bug, not a feature.
 
+The **visitor health-check report** (ADR-023) carries its own set:
+
+- **It has three tables of its own**, and must keep them. `ai_generations` and
+  `report_artifacts` each demand a customer and a requester a visitor does not
+  have, so neither can hold a visitor report. No visitor report table carries a
+  `customer_id`, an `enrollment_id` or an `access_grant_id`, and
+  `VisitorReportService` accepts no `Customer`, `Enrollment` or `AccessGrant`.
+- **The model is asked for prose and nothing else.** `VisitorReportPrompt`'s
+  schema contains no `integer` and no `number` field anywhere, and a test
+  asserts the absence. Every figure in both exports comes from the `figures`
+  column snapshotted onto the version before the provider was called — which is
+  immutable, enforced on the model. Do not add a numeric field to the schema,
+  and do not let an exporter compute one.
+- **The two files must agree**, because they are two renderings of one approved
+  version. Formatting that both perform — the readable assessment date, for
+  one — lives on `VisitorReportFigures`, not in either exporter. It did not
+  once, and the deck printed `2026-12-21` where the PDF printed `21 Dec 2026`.
+- **Nothing identifying leaves.** Not the visitor's name, the company name, the
+  email, the mobile, the city, the submitting IP or any database id. A question
+  is cited as `Q7` because it is the seventh question of the published version.
+  The business name is joined to the report locally, at render time.
+- **A transport failure retries; a refusal does not.** `fulfil()` lets the
+  transport exception escape so the queue retries while the row stays
+  `pending`; a refusal, an unconfigured provider or output that fails
+  validation settles immediately. Either way the answers and scores are
+  untouched.
+- **Idempotency is the UNIQUE index on `idempotency_key`**, plus `fulfil()`
+  refusing any version that is not `pending`. Not a session guard, not a
+  disabled button.
+- **No self-approval, three times over**: the policy, the service and the
+  `creating` guard on `VisitorReportApproval`. `approve` is in
+  `authorization.guarded_abilities` so a Super Admin is bound by it too.
+- **`reports.export` produces a file; `reports.view` fetches one that exists.**
+  Staff hold the second and not the first. Downloads are authenticated,
+  authorized on the record, private and audited. A visitor is told only that
+  their assessment was submitted.
+- **Neither export may add a PHP extension.** `ext-zip` and `ext-gd` are not
+  installed on the target host. The PDF extends `SimplePdfDocument`; the
+  `.pptx` is written by `ZipPackage`, which deflates where zlib is present and
+  stores the entry where it is not.
+- **Two providers, two configuration keys.** `ai.provider` binds `AiProvider`
+  for everything; a contextual binding resolves `ai.visitor_reports.provider`
+  for `VisitorReportService` alone. Pointing visitor reports at OpenAI must not
+  move the customer-facing integration with it.
+
 ### What is deliberately absent, and must stay absent
 
 These are open client decisions, not missing work. Nothing in the UI may invent
@@ -261,12 +308,6 @@ an answer to any of them:
   submitted and nothing more: no score, no band, no percentage, no PDF, and no
   sign that the application recognised their company. The public form never
   exposes a match or an earlier assessment.
-- **Visitor report generation and approval.** No builder, no draft, no
-  artifact. When it is built, a draft is requested by one authorized user and
-  approved by a different one, as ADR-014 requires — `ai_generations` cannot be
-  reused for it, because it demands a customer and a requester a visitor does
-  not have.
-
 ### Livewire naming trap
 
 Livewire treats `hydrate{Property}`, `dehydrate{Property}`, `updating{Property}`

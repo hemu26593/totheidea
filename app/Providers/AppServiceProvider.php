@@ -6,11 +6,15 @@ namespace App\Providers;
 
 use App\Domain\Ai\Contracts\AiProvider;
 use App\Domain\Ai\Providers\AnthropicMessagesProvider;
+use App\Domain\Ai\Providers\OpenAiResponsesProvider;
 use App\Domain\Ai\Providers\UnconfiguredAiProvider;
 use App\Domain\Notifications\Contracts\ChannelDispatcher;
 use App\Domain\Notifications\MailChannelDispatcher;
 use App\Domain\Notifications\UnconfiguredChannelDispatcher;
+use App\Domain\Visitors\Reporting\VisitorReportService;
+use App\Events\VisitorAssessmentRecorded;
 use App\Exceptions\AiProviderNotConfiguredException;
+use App\Listeners\QueueVisitorReportDraft;
 use App\Listeners\RecordAuthenticationAudit;
 use App\Models\User;
 use App\Policies\UserPolicy;
@@ -36,6 +40,12 @@ class AppServiceProvider extends ServiceProvider
         Gate::policy(User::class, UserPolicy::class);
 
         Event::subscribe(RecordAuthenticationAudit::class);
+
+        // A recorded assessment gets a draft report (ADR-023). Registered
+        // explicitly rather than discovered, because this application does not
+        // enable event discovery and a listener nobody can find in the source
+        // is a listener nobody maintains.
+        Event::listen(VisitorAssessmentRecorded::class, QueueVisitorReportDraft::class);
 
         $this->configureTrustedProxies();
 
@@ -121,15 +131,46 @@ class AppServiceProvider extends ServiceProvider
      */
     private function registerAiProvider(): void
     {
-        $this->app->bind(AiProvider::class, function (): AiProvider {
-            return match ((string) config('ai.provider', 'null')) {
-                'null', '' => new UnconfiguredAiProvider,
-                'anthropic' => $this->app->make(AnthropicMessagesProvider::class),
-                default => throw AiProviderNotConfiguredException::unknownProvider(
-                    (string) config('ai.provider'),
-                ),
-            };
-        });
+        $this->app->bind(
+            AiProvider::class,
+            fn (): AiProvider => $this->makeAiProvider((string) config('ai.provider', 'null')),
+        );
+
+        // THE VISITOR MODULE CHOOSES ITS OWN TRANSPORT (ADR-023).
+        //
+        // A contextual binding rather than a second interface, because there
+        // is only one kind of thing here - a provider - and inventing a marker
+        // interface to tell two identical contracts apart would be ceremony.
+        // What differs is which setting decides, and that is exactly what a
+        // contextual binding expresses.
+        //
+        // The point is independence: configuring OpenAI for visitor reports
+        // must not silently move every customer form draft onto it, and
+        // configuring Anthropic for customers must not stop visitor reports
+        // working. Both resolve through makeAiProvider(), so neither can reach
+        // a driver the other cannot, and 'null' refuses loudly in both.
+        $this->app->when(VisitorReportService::class)
+            ->needs(AiProvider::class)
+            ->give(fn (): AiProvider => $this->makeAiProvider(
+                (string) config('ai.visitor_reports.provider', 'null'),
+            ));
+    }
+
+    /**
+     * One driver table, used by every binding above.
+     *
+     * There is deliberately no 'fake' or 'echo' driver. Production code does
+     * not fabricate AI responses; a test that needs one binds its own double,
+     * where it cannot be reached by a stray environment variable.
+     */
+    private function makeAiProvider(string $driver): AiProvider
+    {
+        return match ($driver) {
+            'null', '' => new UnconfiguredAiProvider,
+            'anthropic' => $this->app->make(AnthropicMessagesProvider::class),
+            'openai' => $this->app->make(OpenAiResponsesProvider::class),
+            default => throw AiProviderNotConfiguredException::unknownProvider($driver),
+        };
     }
 
     private function registerSuperAdminGate(): void

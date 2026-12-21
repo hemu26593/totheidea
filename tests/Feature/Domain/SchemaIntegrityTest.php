@@ -110,6 +110,12 @@ class SchemaIntegrityTest extends TestCase
         // business. Separate from the answers on purpose: a conclusion about
         // a lead has a different author from the lead itself.
         'visitor_match_reviews',
+        // ADR-023. A visitor report, its one decision and its two files. They
+        // are here rather than in ai_generations / report_artifacts because
+        // those require a customer and a requester a visitor does not have.
+        'visitor_report_versions',
+        'visitor_report_approvals',
+        'visitor_report_artifacts',
     ];
 
     /** @var array<int, string> */
@@ -260,9 +266,9 @@ class SchemaIntegrityTest extends TestCase
     }
 
     #[Test]
-    public function the_visitor_module_adds_exactly_six_tables_and_none_of_them_owns_customer_data(): void
+    public function the_visitor_module_adds_exactly_nine_tables_and_none_of_them_owns_customer_data(): void
     {
-        $this->assertCount(6, self::VISITOR_TABLES);
+        $this->assertCount(9, self::VISITOR_TABLES);
 
         foreach (self::VISITOR_TABLES as $table) {
             $this->assertTrue(Schema::hasTable($table), "Visitor table [{$table}] is missing.");

@@ -208,7 +208,9 @@ class DomainVocabularyTest extends TestCase
         // source files: the seven departments from the Question Bank, and the
         // three banding sets from the workbook's Dashboard formulas. The five
         // stages are NOT among them - the visitor module reuses
-        // ProductivityStage rather than declaring a second copy of it.
+        // ProductivityStage rather than declaring a second copy of it, and
+        // ADR-023's report vocabulary reuses AiApprovalDecision for the same
+        // reason.
         $bmp = [
             'ActorSource.php',
             'AiApprovalDecision.php',
@@ -238,6 +240,12 @@ class DomainVocabularyTest extends TestCase
             // cases and no third: "nobody has looked yet" is the absence of a
             // review row, not a decision.
             'VisitorMatchDecision.php',
+            // ADR-023. How a draft came to be asked for, and where it has got
+            // to. The DECISION on a draft is not among them: a visitor report
+            // reuses AiApprovalDecision, because approved-or-rejected is one
+            // vocabulary and splitting it would make two places to change.
+            'VisitorReportInitiation.php',
+            'VisitorReportStatus.php',
         ];
 
         $files = array_map('basename', glob(dirname(__DIR__, 3).'/app/Enums/*.php'));
@@ -249,7 +257,11 @@ class DomainVocabularyTest extends TestCase
         $this->assertSame($expected, $files, 'An unlisted enum means vocabulary was reified without a decision behind it.');
 
         $this->assertCount(17, $bmp, 'The BMP vocabulary is 15 domain enums plus UserRole and AuditAction.');
-        $this->assertCount(5, $visitors, 'The visitor module declares five enums and reuses ProductivityStage.');
+        $this->assertCount(
+            7,
+            $visitors,
+            'The visitor module declares seven enums and reuses ProductivityStage and AiApprovalDecision.',
+        );
     }
 
     #[Test]

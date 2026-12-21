@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Visitors;
 
 use App\Enums\AuditAction;
+use App\Events\VisitorAssessmentRecorded;
 use App\Models\VisitorAssessment;
 use App\Models\VisitorAssessmentQuestion;
 use App\Models\VisitorAssessmentRating;
@@ -155,7 +156,18 @@ class VisitorAssessmentService
                     ],
                 );
 
-                return $assessment->fresh();
+                $fresh = $assessment->fresh();
+
+                // DRAFTING IS NOT THIS SERVICE'S JOB, and the event is what
+                // keeps it that way (ADR-023). It implements
+                // ShouldDispatchAfterCommit, so the framework holds it until
+                // this transaction commits and discards it if the transaction
+                // unwinds - which is what happens to the loser of a race on
+                // submission_token. A visitor therefore never waits on a model,
+                // and a rolled-back submission queues nothing.
+                VisitorAssessmentRecorded::dispatch($fresh);
+
+                return $fresh;
             });
         } catch (UniqueConstraintViolationException $e) {
             // Lost the race on submission_token. The other request wrote a

@@ -123,6 +123,30 @@ enum AuditAction: string
     // the earlier conclusion silently.
     case VisitorMatchReviewed = 'visitor_match.reviewed';
 
+    // Visitor health-check reports (ADR-023)
+    //
+    // A draft queued automatically by a public submission has no actor at all,
+    // so its entry is another ActorSource::System write - the audit trail is
+    // where "nobody asked for this, the form did" is recorded, and inventing a
+    // requester to avoid a null would be a lie that later reads as a named
+    // person having commissioned it.
+    case VisitorReportRequested = 'visitor_report.requested';
+    // The provider answered and the answer validated. Separate from
+    // `requested` because the gap between them is where an outage lives.
+    case VisitorReportDrafted = 'visitor_report.drafted';
+    // The provider refused, could not be reached, or answered unusably.
+    // Recorded because a failure is provenance too, and because repeated
+    // failures are a pattern worth being able to see.
+    case VisitorReportFailed = 'visitor_report.failed';
+    case VisitorReportApproved = 'visitor_report.approved';
+    case VisitorReportRejected = 'visitor_report.rejected';
+    // A rendered file was produced. Export is a data-exfiltration boundary,
+    // so it is recorded with the checksum of exactly which bytes were made.
+    case VisitorReportExported = 'visitor_report.exported';
+    // Somebody read a stored report back. Recorded separately from the export
+    // because handing a file to a person is a different act from making it.
+    case VisitorReportDownloaded = 'visitor_report.downloaded';
+
     public function label(): string
     {
         return match ($this) {
@@ -180,6 +204,13 @@ enum AuditAction: string
             self::AiRejected => 'AI generation rejected',
             self::VisitorAssessmentRecorded => 'Health check submitted by a visitor',
             self::VisitorMatchReviewed => 'Possible repeat assessment reviewed',
+            self::VisitorReportRequested => 'Visitor report draft requested',
+            self::VisitorReportDrafted => 'Visitor report drafted',
+            self::VisitorReportFailed => 'Visitor report drafting failed',
+            self::VisitorReportApproved => 'Visitor report approved',
+            self::VisitorReportRejected => 'Visitor report rejected',
+            self::VisitorReportExported => 'Visitor report file produced',
+            self::VisitorReportDownloaded => 'Visitor report downloaded',
         };
     }
 

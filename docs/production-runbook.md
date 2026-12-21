@@ -66,7 +66,20 @@ BMP_SUPER_ADMIN_PASSWORD=                # leave empty: one is generated and pri
 
 AI_PROVIDER=null                         # 'anthropic' + a key to enable generation
 ANTHROPIC_API_KEY=
+
+AI_VISITOR_REPORT_PROVIDER=openai        # resolved separately from AI_PROVIDER
+OPENAI_API_KEY=                          # required for visitor reports (ADR-023)
+OPENAI_MODEL=gpt-6.3-astra               # pin it; do not inherit a provider default
+OPENAI_STORE_RESPONSES=false             # the API retains responses 30 days otherwise
+AI_VISITOR_REPORT_QUEUE=                 # defaults to AI_QUEUE, then the default queue
+VISITOR_REPORTS_DISK=                    # defaults to REPORTS_DISK — keep it PRIVATE
 ```
+
+**Visitor reports need a queue worker and a key.** Without a worker (section 6)
+a draft sits at *Drafting* forever; without `OPENAI_API_KEY` it settles as
+*Draft failed* with a readable reason, and the assessment, its answers and its
+scores are untouched. Neither state loses data, and authorized staff can retry
+from the lead's detail screen once the cause is fixed.
 
 Then, on the server and only on the server:
 
@@ -177,6 +190,13 @@ this section as authoritative over section 3 where they disagree.
 | A process supervisor | absent → the queue runs from cron (section 6) |
 | `proc_open` | frequently disabled → why the scheduler uses `Schedule::call()` (section 7) |
 | Root / a chosen PHP binary | use the cPanel PHP selector; set it to **8.3 or later** |
+
+**Visitor report exports need nothing from this list.** The PDF and the
+PowerPoint are written in pure PHP — the `.pptx` by a hand-rolled ZIP writer
+that uses `gzdeflate` where zlib is present and stores entries where it is not
+— so **`ext-zip` and `ext-gd` are not required** and neither export adds a
+dependency to `composer.json`. The only thing a visitor report needs that the
+rest of the application does not is outbound HTTPS to `api.openai.com`.
 
 `public/build/` is **not** in version control, so a `git pull` alone never
 produces a working front end. Build it and ship it.

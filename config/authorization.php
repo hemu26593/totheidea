@@ -170,6 +170,14 @@ return [
 
         'AI' => [
             'ai.forms.generate',
+            // THE APPROVAL PERMISSION FOR EVERY KIND OF AI OUTPUT, not only
+            // form drafts. The name is historical - form drafting was the only
+            // AI artifact when it was introduced - and it now also governs
+            // signing off a visitor health-check report (ADR-023). It is
+            // deliberately NOT split into a second, parallel permission: the
+            // act is identical, the same two roles would hold both, and
+            // "whoever generated an artifact cannot approve it" (ADR-014) is
+            // one rule that belongs in one place.
             'ai.forms.approve',
             'ai.analysis.generate',
             'ai.analysis.view',

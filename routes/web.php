@@ -126,6 +126,19 @@ Route::middleware(['auth', 'active'])->group(function (): void {
         Route::get('/qr-code', Visitors\HealthCheckQrCodeController::class)
             ->middleware('can:visitors.view')->name('qr-code');
 
+        // Declared before the wildcard for the same reason /visitors/qr-code
+        // is: "reports" would otherwise be read as an assessment.
+        //
+        // The download is authenticated, asks `can:visitors.view` at the gate
+        // and is authorized again on the record itself by
+        // VisitorReportVersionPolicy. A visitor report is internal: there is no
+        // public link to one, it is never emailed to the business, and the file
+        // comes off a private disk (ADR-023).
+        Route::get('/reports/{reportVersion}/{format}', Visitors\VisitorReportDownloadController::class)
+            ->middleware('can:visitors.view')
+            ->whereIn('format', Visitors\VisitorReportDownloadController::formats())
+            ->name('reports.download');
+
         Route::get('/{assessment}', Livewire\Visitors\Show::class)
             ->middleware('can:visitors.view')->name('show');
     });

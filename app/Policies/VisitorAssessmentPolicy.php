@@ -61,6 +61,28 @@ class VisitorAssessmentPolicy
     }
 
     /**
+     * Commission a report draft for this lead, or ask again (ADR-023).
+     *
+     * AUTHORIZED AGAINST THE ASSESSMENT, not against a report version, because
+     * the first draft is asked for when no version exists - a policy method
+     * taking a record that does not yet exist would have to be handed a fake
+     * one by every caller.
+     *
+     * It is analysis rather than form authoring, so ai.analysis.generate: the
+     * same permission a customer narrative needs. Staff hold ai.analysis.view
+     * and not this - they read interpretations, they do not order them.
+     *
+     * It is NOT an exception to "nothing is updatable". Drafting writes a row
+     * in visitor_report_versions carrying who asked and what the model said; it
+     * does not touch the assessment, its ratings or its scores, which is why
+     * this can be permitted while update() below stays false for everyone.
+     */
+    public function generateReport(User $actor, VisitorAssessment $assessment): bool
+    {
+        return $actor->can('visitors.view') && $actor->can('ai.analysis.generate');
+    }
+
+    /**
      * Never. What a visitor answered is not editable by staff.
      */
     public function update(User $actor, VisitorAssessment $assessment): bool
