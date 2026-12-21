@@ -1372,3 +1372,111 @@ different question from staff handover and is deliberately out of this ADR's
 scope. It is worth answering separately, because it puts live plaintext tokens
 of in-flight links in the `sessions` table and so undoes, for their lifetime,
 the hashing that `access_grants` exists to provide.
+
+---
+
+## ADR-022: The framework must not record a capability URL as a previous page
+
+**Status:** Accepted
+**Date:** 2026-12-21
+
+### Context
+
+ADR-021 stopped the *staff* side of a form link reaching session storage.
+Verifying it surfaced the other side of the same problem, in the recipient's
+own session rather than the operator's.
+
+`Illuminate\Session\Middleware\StartSession::storeCurrentUrl()` records
+`$request->fullUrl()` under `_previous.url` for every GET that resolves to a
+route, so that `back()` and the post-login intended redirect have somewhere to
+go. For `/external/forms/{token}` that URL **is** the credential: the path
+carries the plaintext single-use token, and `SESSION_DRIVER` here is
+`database`. A participant opening their own link therefore wrote a live token
+into a `sessions` row.
+
+Observed in an isolated database with `SESSION_DRIVER=database` and
+`SESSION_ENCRYPT=false`, driving the real routes:
+
+```
+row 0: user_id=1    keys=[_token _previous _flash login_web_<hash>]  route_at=[]
+row 1: user_id=null keys=[_token _previous _flash]                   route_at=[_previous.url (len 80)]
+```
+
+Row 1 is the recipient's. Eighty characters, the forty-three-character token
+among them. As with ADR-021 a `LIKE '%/external/forms/%'` against the column
+finds nothing, because the payload is JSON inside base64 and `json_encode`
+escapes the slashes.
+
+This matters because `access_grants` stores only a SHA-256 hash of the token,
+precisely so that database access does not yield working links. A row carrying
+the plaintext undoes that for every link currently being filled in. It is a
+narrower exposure than the staff one — it is the token holder's own session,
+holding a link already in their address bar and history — but it is the same
+class of mistake and it is in the same table.
+
+### Decision
+
+**The write is prevented where it happens, scoped by route.**
+`App\Http\Middleware\StartSessionWithoutCapabilityUrls` extends the framework's
+`StartSession` and overrides `storeCurrentUrl()`: for the two routes named in
+its `CAPABILITY_ROUTES` constant it does not record the URL, and for every
+other route it calls the parent unchanged.
+
+It has to be done there rather than in a middleware appended to the route
+group, because of where the write sits in the request:
+
+```php
+$response = $next($request);     // every route middleware has now finished
+$this->storeCurrentUrl(...);     // the write
+$this->addCookieToResponse($response, $session);
+$this->saveSession($request);    // persisted here
+```
+
+Nothing a route can attach runs between those last two lines, so anything that
+cleared `_previous.url` from inside the pipeline would be overwritten a moment
+later. The replacement is registered for the `web` group in
+`bootstrap/app.php`; the *scoping* is the override's own route check, which is
+asserted by name so that renaming the prefix cannot silently reopen it.
+
+It also **clears** an existing grant-bearing previous URL when it sees one, so
+a session that already carries one stops carrying it at its next request rather
+than at its expiry. No production sessions were purged.
+
+**Skipping the write is safe on this surface**, which was checked path by path
+rather than assumed. `_previous.url` has two consumers — `back()` and the
+intended-URL redirect — and the external form uses neither:
+`ExternalFormController` contains no `back()`, no `url()->previous()` and no
+`validate()`; a missing required answer returns the rendered form directly
+rather than redirecting; the save path redirects to a named route it builds
+from the token it was handed; and a recipient never logs in, so there is no
+intended URL. The framework already skips this write for AJAX, prefetch and
+precognitive requests, so a GET that leaves the previous URL alone is an
+ordinary state for the application to be in.
+
+**Sessions and CSRF are untouched.** The session still starts, still persists
+and still carries the token the form's POST is checked against. Only one
+attribute is withheld, on two routes.
+
+### Consequences
+
+No configuration change is needed to deploy this: it is code, and it applies
+wherever the application runs, on any session driver.
+
+The public health check keeps the framework's behaviour, and should: ADR-020
+makes its URL an *address* rather than a capability, so there is nothing in it
+to withhold. `ExternalFormSessionExposureTest` asserts that, asserts that an
+ordinary authenticated route still records its previous URL, and checks the
+recipient's session after the first GET, a save and its redirect, a resume, a
+refused submission, a successful submission, a spent link and an unknown token.
+It decodes the payload rather than searching the column, inspects every
+persisted field rather than one known key, asserts that a row exists at all so
+it cannot pass vacuously, and checks the session state the request finished
+with as well as the row — because Laravel's test client does not keep one
+session id across every request, so a row scan alone can inspect a stale row.
+Six of its eleven tests fail against the unfixed code.
+
+One thing deliberately left alone: hosting access logs. A web server that logs
+request paths logs these URLs too. That is a real exposure and a separate
+surface, with its own owner and its own fix, and nothing in this decision
+should be read as a claim about it. The claim here is about application session
+storage only.

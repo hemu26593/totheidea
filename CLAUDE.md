@@ -164,6 +164,19 @@ means decoding the session payload: it is JSON inside base64, so `LIKE
 '%/external/forms/%'` against the column finds nothing even when the token is
 sitting in it.
 
+**A capability URL is never recorded as a previous page** (ADR-022).
+`StartSession::storeCurrentUrl()` writes every GET's full URL into the session
+as `_previous.url`, and `/external/forms/{token}` carries the plaintext token in
+its path, so a recipient opening their own link used to write a live token into
+a `sessions` row — undoing the hashing `access_grants` exists for.
+`StartSessionWithoutCapabilityUrls` replaces the framework's middleware in the
+web group and skips that one write for the routes in its `CAPABILITY_ROUTES`,
+deferring to the parent for everything else. It has to be done there: the write
+happens after the route pipeline has finished and just before the session is
+saved, so nothing a route attaches can undo it. Do not add a route to a URL
+that carries a secret without adding it to that constant, and do not "fix" this
+by turning off sessions or CSRF on those routes — both still apply.
+
 `questions.visible_when` now has exactly one evaluator, `QuestionVisibility`: a
 two-field rule, decoded and compared, never executed. A question whose
 condition is unmet is not shown, is not an outstanding required answer, and has
