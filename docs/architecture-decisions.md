@@ -1265,3 +1265,110 @@ Three things remain open and are not faults:
   delivering the report is Phase 3, under ADR-014's two-person rule and with the
   parallel provenance record ADR-019 specifies — `ai_generations` still cannot be
   reused, because it demands a customer and a requester a visitor does not have.
+
+---
+
+## ADR-021: A freshly issued link is handed over, never stored
+
+**Status:** Accepted
+**Date:** 2026-12-21
+
+### Context
+
+ADR-018 reversed the earlier "the URL is never returned" rule and let
+`FormLinkService::issue()` hand the link's URL back to the operator who asked
+for it, because this deployment has no mail transport configured and a link
+nobody can copy is a link nobody can send. `IssuedLink` records the lifetime
+that reversal assumes: the plaintext exists for one response and is "never
+stored, audited, logged, queued or put into a redirect of its own".
+
+It was stored. Both screens handed the URL over by flashing it into the
+session, and `SESSION_DRIVER` here is `database`:
+
+```php
+session()->flash('issued_link', ['url' => $link->url, ...]);
+```
+
+On the **customer-creation** path that flash had to outlive a redirect —
+`save()` flashed, then redirected to the business page, which rendered the
+panel — so the URL was written into a `sessions` row and stayed there until the
+operator's next request consumed it.
+
+This was verified by observation rather than inference, against an isolated
+database with `SESSION_DRIVER=database` and `SESSION_ENCRYPT=false`, driving
+both real screens over HTTP with session middleware enabled:
+
+- Holding the redirect, the `sessions` row carried `issued_link.url`, 80
+  characters including the 43-character single-use token.
+- Abandoning the redirect — the tab closed, the connection lost, the operator
+  who never arrives — left it there, still present with no further request
+  made. Nothing else consumes a flash, so it would have stayed until the
+  session was rewritten or garbage-collected, up to `SESSION_LIFETIME`.
+
+A literal `LIKE '%/external/forms/%'` search of the `payload` column found
+nothing in either state, which is how it went unnoticed: the payload is JSON
+inside base64, and `json_encode` escapes the slashes, so the route never
+appears in the stored text as written.
+
+The **Forms tab** path did not persist it. That screen renders the panel in the
+very response that issues the link, so the flash was written and read inside
+one request and was gone before the session was saved. It was correct, but only
+incidentally — by Livewire's flash handling in an update response, not by
+anything the code asked for.
+
+### Decision
+
+**A link is rendered by the response that issues it, and that response does not
+redirect.** The redirect was the whole reason a store was needed: there is
+nowhere to carry a URL across one except somewhere that outlives the response,
+and every such place outlives it by too much. Creating a customer now shows the
+link panel on the screen the operator is already on, with a link to the new
+business record to follow once they have copied it. Editing a customer, and
+creating one that got no link, still redirect — with nothing to hand over there
+is nothing to stay for.
+
+**The URL is held in a protected property for the duration of that one
+request** — `App\Livewire\Concerns\HandsOverIssuedLink`, used by both screens so
+there is one implementation of the rule. Not a session flash, which is a write
+to a store. Not a public Livewire property either: Livewire serialises public
+properties into the component snapshot and sends them to the browser on every
+subsequent update, which would keep a single-use token travelling for as long
+as the page stayed open. Protected properties are not serialised and do not
+survive the request, which is exactly the lifetime the plaintext should have.
+
+**The business page no longer renders an issued-link panel at all.** It was the
+redirect's destination and the only reason the flash existed.
+
+Nothing else changed: fourteen-day expiry, single use, revocation of the
+previous link on reissue, the audit entry, and email delivery where a transport
+is configured are all untouched, and `IssuedLinkHandoverTest` pins each of them
+alongside the handover itself.
+
+**No session configuration was changed.** Encrypting sessions, shortening their
+lifetime or moving the driver would each be a site-wide change made for one
+feature, and none of them makes storing a capability correct — an encrypted
+store is still a store.
+
+### Consequences
+
+Copying a link is still one action, and the operator now sees it before they
+navigate rather than on a page they are redirected to, where a refresh made it
+vanish. Refreshing either screen issues nothing, revokes nothing, and does not
+show the link again, which is the behaviour a single-use token requires:
+`IssuedLinkHandoverTest` asserts all three, and that a link copied before three
+refreshes still opens the questionnaire signed out.
+
+The regression test fails against the old handover with the defect named —
+*"A form link reached the session store. Offending keys: issued_link.url"* —
+and it decodes the payload rather than searching the column, so the escaping
+that hid this cannot hide it again.
+
+**One thing this decision does not address, found while verifying it.** On
+redemption, the *recipient's own* session row carries the form URL under
+`_previous.url`, Laravel's record of the last page visited, which `StartSession`
+writes for every route in the `web` group. That is the token holder's own
+session, holding a link already in their address bar and history, so it is a
+different question from staff handover and is deliberately out of this ADR's
+scope. It is worth answering separately, because it puts live plaintext tokens
+of in-flight links in the `sessions` table and so undoes, for their lifetime,
+the hashing that `access_grants` exists to provide.

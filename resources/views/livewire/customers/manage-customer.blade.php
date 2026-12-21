@@ -10,6 +10,33 @@
         <x-ui.alert tone="danger" class="mb-4">{{ $message }}</x-ui.alert>
     @enderror
 
+    {{-- The questionnaire link issued by the save that has just happened,
+         rendered by that same response. It is not flashed and not held as a
+         component property, so it exists in this one response and nowhere
+         else; reload and it is gone, which is exactly the lifetime the
+         plaintext token has. Copy it before moving on — a fresh one can be
+         issued from the business's Forms tab, and issuing one always replaces
+         the last. --}}
+    @if ($issuedLink)
+        <x-ui.copy-link class="mb-4"
+                        :url="$issuedLink['url']"
+                        :form="$issuedLink['form'] ?? null"
+                        :contact="$issuedLink['contact'] ?? null"
+                        :expires-at="$issuedLink['expires_at'] ?? null"
+                        :delivered="$issuedLink['delivered'] ?? false" />
+
+        @if ($savedCustomerId)
+            <div class="mb-5 flex flex-wrap items-center gap-3">
+                <x-ui.button variant="primary" :href="route('customers.show', $savedCustomerId)">
+                    Open the business record
+                </x-ui.button>
+                <p class="text-xs text-ink-3">
+                    The business is saved and in its batch. This panel is the only copy of the link.
+                </p>
+            </div>
+        @endif
+    @endif
+
     <form wire:submit="save" class="max-w-xl space-y-4">
         <x-ui.card :title="$customer ? null : 'Customer details'">
             <div class="space-y-4">

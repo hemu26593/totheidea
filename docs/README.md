@@ -104,9 +104,13 @@ publication to a user, so it does nothing at all if no user exists yet; it runs
 after `SuperAdminSeeder` for that reason.
 
 **Giving a participant their questionnaire.** Creating a customer in a batch
-issues their link and shows it on the customer's page, once — the plaintext
-token is stored nowhere, so it cannot be shown again. Copy it from there, or
-issue a fresh one from the customer's **Forms** tab with *Get link to copy*. A
+issues their link and shows it on the create screen itself, in the response
+that issued it — the plaintext token is stored nowhere, so it cannot be shown
+again. Copy it there (the screen offers a link to the new business record to
+follow once you have), or issue a fresh one from the customer's **Forms** tab
+with *Get link to copy*. Neither screen redirects while it is holding a link,
+and neither writes it to the session: carrying a single-use token across a
+request means putting it in a store that outlives the response (ADR-021). A
 message is emailed as well only when a real `MAIL_MAILER` is configured; `log`
 and `array` are not transports, so nothing is pushed through an unconfigured
 service and the operator sends the link themselves. Issuing again always

@@ -831,7 +831,7 @@ class ParticipantQuestionnaireTest extends TestCase
     {
         $name = ucfirst(strtolower(str_replace('C-', '', $code))).' Industries';
 
-        Livewire::actingAs($this->admin())
+        $screen = Livewire::actingAs($this->admin())
             ->test(ManageCustomer::class)
             ->set('name', $name)
             ->set('code', $code)
@@ -841,9 +841,14 @@ class ParticipantQuestionnaireTest extends TestCase
             ->call('save')
             ->assertHasNoErrors();
 
+        // Read from the rendered response, not from the session: the link is
+        // handed over by the response that issues it and is written to no
+        // store at all (ADR-021).
+        preg_match('#https?://[^"\s]*/external/forms/[A-Za-z0-9_-]{20,}#', $screen->html(), $matches);
+
         return [
             'customer' => Customer::query()->where('code', $code)->sole(),
-            'url' => session('issued_link')['url'] ?? null,
+            'url' => $matches[0] ?? null,
         ];
     }
 

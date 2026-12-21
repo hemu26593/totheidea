@@ -7,6 +7,7 @@ namespace App\Livewire\Customers;
 use App\Domain\Customers\CustomerService;
 use App\Domain\Customers\ProgrammeEntry;
 use App\Domain\Forms\ParticipantQuestionnaire;
+use App\Livewire\Concerns\HandsOverIssuedLink;
 use App\Livewire\Concerns\ReportsDomainFailures;
 use App\Models\Batch;
 use App\Models\Customer;
@@ -45,11 +46,24 @@ use Livewire\Component;
  * SAVING ALSO HANDS OVER THE QUESTIONNAIRE LINK. The domain does the work -
  * CustomerService enters the business and ParticipantQuestionnaire issues the
  * link - and this screen's part is to show the URL once, because the plaintext
- * token cannot be recovered afterwards (ADR-018). It is flashed, so it lives
- * for exactly the redirect that follows and is then gone.
+ * token cannot be recovered afterwards (ADR-018).
+ *
+ * IT IS SHOWN BY THE RESPONSE THAT ISSUED IT, AND SO THAT RESPONSE DOES NOT
+ * REDIRECT. It used to: the URL was flashed and the redirect to the business
+ * page rendered it. A flash is a write to the session store, and the store
+ * here is the database, so that handover put a live single-use token into a
+ * `sessions` row for as long as it took the operator to arrive - or for the
+ * rest of the session's life if they never did. Showing it here instead keeps
+ * the plaintext inside the one authorized response, which is the lifetime
+ * ADR-018 claims for it (see HandsOverIssuedLink). The operator gets a link
+ * to the business record to follow when they have copied it.
+ *
+ * Editing a customer, and creating one that got no link, still redirect: with
+ * nothing to hand over there is nothing to keep on the page for.
  */
 class ManageCustomer extends Component
 {
+    use HandsOverIssuedLink;
     use ReportsDomainFailures;
 
     #[Locked]
@@ -157,6 +171,13 @@ class ManageCustomer extends Component
             $this->reportQuestionnaireOutcome($entry);
         }
 
+        // Only when there is a plaintext token on the page. Redirecting now
+        // would discard it, and the only way to carry it over is a store that
+        // outlives the response.
+        if ($this->issuedLinkForView() !== null) {
+            return;
+        }
+
         $this->redirectRoute('customers.show', $this->customerId, navigate: false);
     }
 
@@ -167,6 +188,8 @@ class ManageCustomer extends Component
         return view('livewire.customers.manage-customer', [
             'customer' => $existing,
             'batches' => $existing === null ? $this->assignableBatches() : new Collection,
+            'issuedLink' => $this->issuedLinkForView(),
+            'savedCustomerId' => $this->customerId,
         ])->layout('components.layouts.app', [
             'title' => $existing === null ? 'New customer' : 'Edit customer',
         ]);
@@ -210,13 +233,7 @@ class ManageCustomer extends Component
             return;
         }
 
-        session()->flash('issued_link', [
-            'url' => $link->url,
-            'form' => (string) ($questionnaire->template()?->name ?? 'Questionnaire'),
-            'contact' => (string) ($link->contact?->email ?? ''),
-            'expires_at' => $link->expiresAt()?->format('d M Y'),
-            'delivered' => $link->delivered,
-        ]);
+        $this->handOver($link, (string) ($questionnaire->template()?->name ?? 'Questionnaire'));
     }
 
     private function existing(): ?Customer

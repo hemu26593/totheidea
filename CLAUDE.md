@@ -146,10 +146,23 @@ instrument by authoring the next version, never by editing rows.
 `FormLinkService::issue()` returns the link's URL so the operator can copy it,
 which ADR-018 adopted deliberately in place of the earlier "never returned"
 rule: `MAIL_MAILER` is `log` by default here, and a link nobody can copy is a
-link nobody can send. The plaintext token still lives for one response only and
+link nobody can send. The plaintext token lives for one response only and
 reaches no row, no log and no job payload. `send()` is unchanged, and
 `deliveryIsConfigured()` treats `log` and `array` as what they are — not
 transports. Do not persist, log or re-display an issued URL.
+
+**A link is handed over by the response that issues it** (ADR-021), through
+`HandsOverIssuedLink` — a protected property, used by both screens. It was a
+session flash, and because `SESSION_DRIVER` is `database` the customer-creation
+path wrote a live single-use token into a `sessions` row to carry it across a
+redirect. So: never flash an issued URL, never make it a public Livewire
+property (Livewire sends those to the browser on every update), and never
+redirect from the response that issued one — a redirect forces the URL into a
+store, and every store outlives the response. The create screen deliberately
+stays put and offers a link to the business record instead. Checking for this
+means decoding the session payload: it is JSON inside base64, so `LIKE
+'%/external/forms/%'` against the column finds nothing even when the token is
+sitting in it.
 
 `questions.visible_when` now has exactly one evaluator, `QuestionVisibility`: a
 two-field rule, decoded and compared, never executed. A question whose
