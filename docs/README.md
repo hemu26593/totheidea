@@ -328,13 +328,105 @@ validated — and the model refuses an update or a delete whoever attempts it,
 including a Super Admin, because `Gate::before` would otherwise grant it. A
 correction is a fresh assessment; a re-score appends.
 
-Reading leads needs `visitors.view`, which Admin and Staff hold. There is no
-ability to create one internally: visitors create their own.
+Reading leads needs `visitors.view`, which Admin and Staff hold. Confirming or
+dismissing a possible repeat is a write, so it needs `visitors.review`, which
+Admin and Staff also hold. There is no ability to create an assessment
+internally: visitors create their own.
 
-**This phase has no UI.** No route, no screen and no public link exist yet —
-the only unauthenticated surface in the application is still the two external
-form routes. Report generation and approval are later phases; a draft will go
-through the same generator-is-not-approver invariant as ADR-014, not around it.
+### The three surfaces
+
+ADR-020 adds the public form, the QR code and the internal screens.
+
+| Surface | Path | Who |
+|---|---|---|
+| Public health check | `/health-check` | Anyone, no sign-in |
+| Visitors & leads list | `/visitors` | `visitors.view` |
+| One assessment | `/visitors/{assessment}` | `visitors.view` |
+| Printable QR code (SVG) | `/visitors/qr-code` | `visitors.view` |
+
+**Menu path:** sign in, then **Operations → Visitors & leads** in the sidebar.
+The list header carries the public URL in a read-only field to copy, and a
+*Download QR code* button.
+
+`/health-check` is an **address, not a capability**. Unlike an ADR-015
+participant link, it carries no token, authorizes nothing and reveals nothing:
+it accepts no customer, assessment or version identifier from the request, and
+it never tells a visitor that the business has answered before. That is why the
+printed QR code stays valid when the questionnaire's published version changes —
+it encodes the bare URL and nothing else. The QR is rendered on demand as SVG,
+so it is vector art at any print size.
+
+Submitting is **idempotent**. The server issues a `submission_token` with the
+form, and the column is UNIQUE, so a double-tapped Submit or a POST the browser
+retried after a stalled connection produces exactly one assessment. The
+confirmation is rendered from the POST rather than redirected to, so a reload
+re-posts the same token and writes nothing. The visitor sees one sentence and no
+score.
+
+### Repeat assessments
+
+Two different claims, stored two different ways, so that Phase 1's immutable
+rows stay immutable:
+
+- **Repeat assessment** — same normalised company *and* email. Derived on read
+  by `RepeatAssessmentResolver`; never stored. The detail screen links to the
+  immediately preceding sitting, so a third links to the second.
+- **Possible repeat** — same normalised company and mobile, *different* email.
+  The application does not decide whether that is one person or two colleagues:
+  an authorized user confirms or dismisses it, and that verdict is a row in
+  `visitor_match_reviews` with its own actor, timestamp and audit entry. No
+  status column was added to `visitor_assessments`.
+
+`VisitorIdentity` does the normalising — lowercase company with non-alphanumerics
+stripped, lowercase email, last ten digits of the mobile, so `+91 98765 43210`
+and `098765 43210` match. It deliberately does not strip legal suffixes or undo
+Gmail's dots, because a false merge of two businesses is worse than a missed one.
+The values the visitor typed are stored untouched beside the keys.
+
+### Trying it locally, without touching existing data
+
+None of these commands reset a database, clear a cache store or run
+`demo:reset`. The two migrations only add columns and one new table:
+
+```bash
+composer install                  # picks up bacon/bacon-qr-code as a direct require
+php artisan migrate               # 2 new migrations: adds columns, adds visitor_match_reviews
+php artisan db:seed --class=ManufacturingHealthCheckSeeder   # no-op if already published
+npm run build
+php artisan serve
+```
+
+`migrate` adds `submission_token`, `company_key`, `email_key` and `mobile_key`
+to `visitor_assessments`, makes `city` and `industry` nullable, and creates
+`visitor_match_reviews`. Existing assessments keep their rows; the migration
+backfills their match keys from the contact details already stored. Nothing is
+deleted and no existing column changes meaning.
+
+### Five-minute acceptance test
+
+1. Sign in as an Admin or Staff user and open **Operations → Visitors & leads**.
+   Copy the public URL, and download the QR code. Scan the SVG with a phone — it
+   must resolve to exactly that URL.
+2. On a phone, open `/health-check`. All 35 questions appear, grouped by
+   department, with six options each and **nothing preselected**.
+3. Fill the four required contact fields, answer 34 questions and leave one
+   blank. Submit. It is refused, the refusal names the question, and your other
+   answers are still there.
+4. Set that question to **0** and submit. Zero is a valid answer. You see only
+   *"Thank you. Your assessment has been submitted to TotheIdea."* — no score.
+5. Reload the confirmation page, or submit the same sitting twice. Only one
+   assessment exists.
+6. Submit twice more as the same person at the same company. The list shows
+   **Repeat assessment**; the detail screen links the third to the second and the
+   second to the first, and names the real departments and stages.
+7. Submit once as a colleague — same company, same office number, a different
+   email. The list shows **Possible repeat**, and the detail screen offers
+   *Confirm* and *Dismiss*. Dismiss it: the earlier assessments are unchanged.
+8. Sign out and open `/visitors` and `/visitors/1`. Both redirect to sign-in. A
+   user without `visitors.view` gets 403.
+
+Report generation and approval are a later phase; a draft will go through the
+same generator-is-not-approver invariant as ADR-014, not around it.
 
 ## Deploying to production
 

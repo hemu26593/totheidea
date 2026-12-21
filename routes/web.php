@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\External\ExternalFormController;
+use App\Http\Controllers\Visitors;
 use App\Livewire;
 use Illuminate\Support\Facades\Route;
 
@@ -102,6 +103,31 @@ Route::middleware(['auth', 'active'])->group(function (): void {
 
         Route::get('/{customer}/ai', Livewire\Customers\Ai::class)
             ->middleware('can:ai.analysis.view')->name('ai');
+    });
+
+    /*
+    | Visitors and leads (ADR-019, ADR-020).
+    |
+    | The internal half of the health check. `visitors.view` is its own
+    | permission and not a reading of customers.view, because a visitor is not
+    | a customer and the two audiences will not stay aligned.
+    |
+    | The QR download is authenticated even though the code it contains encodes
+    | a PUBLIC address: handing out the printable file is an operator's act, so
+    | it asks the same permission as the screen that offers it.
+    |
+    | The literal segment is declared before the wildcard, or /visitors/qr-code
+    | would be read as an assessment called "qr-code".
+    */
+    Route::prefix('visitors')->name('visitors.')->group(function (): void {
+        Route::get('/', Livewire\Visitors\Index::class)
+            ->middleware('can:visitors.view')->name('index');
+
+        Route::get('/qr-code', Visitors\HealthCheckQrCodeController::class)
+            ->middleware('can:visitors.view')->name('qr-code');
+
+        Route::get('/{assessment}', Livewire\Visitors\Show::class)
+            ->middleware('can:visitors.view')->name('show');
     });
 
     /*
@@ -234,3 +260,43 @@ Route::prefix('external/forms')
         // session token as well as the capability token.
         Route::post('/{token}', [ExternalFormController::class, 'store'])->name('store');
     });
+
+/*
+|--------------------------------------------------------------------------
+| The public health check — the second unauthenticated surface
+|--------------------------------------------------------------------------
+|
+| A DIFFERENT KIND OF THING FROM THE ONE ABOVE, and the difference is the
+| point (ADR-020). An external form link is a CAPABILITY: a secret token that
+| names one enrolment, expires, and is spent by being used. This is an
+| ADDRESS: a permanent public path, printed on a QR code, that names nobody and
+| authorises nothing.
+|
+| It authorises nothing because there is nothing behind it to reach. A visitor
+| can be shown a blank form and can post one. No stored record of any kind is
+| readable here: not an assessment, not a lead, not a customer, not a score.
+| There is no id in its input that it trusts - the published version and its
+| questions are resolved server-side - so there is nothing in a URL or a
+| payload for a stranger to substitute.
+|
+| CSRF applies, as it does above: the routes are in the web group.
+|
+| Throttling here is about VOLUME ONLY, and the limits are deliberately high.
+| This form's purpose is to be scanned by a queue of people in one exhibition
+| hall on one venue's WiFi, which the server sees as a single IP. There is no
+| guessing to slow down - the address is public and names nothing - so a 429
+| here means "too many people at once", never "somebody is probing".
+|
+*/
+Route::prefix('health-check')->group(function (): void {
+    // Named in full rather than relying on a group name prefix: this URL is
+    // printed on physical things, and the one place it is built from
+    // (PublicAssessmentLink) resolves it by name.
+    Route::get('/', [Visitors\HealthCheckController::class, 'show'])
+        ->middleware('throttle:visitor-form-open')
+        ->name('visitors.health-check');
+
+    Route::post('/', [Visitors\HealthCheckController::class, 'store'])
+        ->middleware('throttle:visitor-form-submit')
+        ->name('visitors.health-check.submit');
+});

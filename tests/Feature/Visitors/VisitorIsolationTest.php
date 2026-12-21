@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\Visitors;
 
 use App\Domain\Visitors\ManufacturingHealthCheck;
+use App\Domain\Visitors\PublicAssessmentLink;
 use App\Domain\Visitors\VisitorAssessmentService;
 use App\Domain\Visitors\VisitorDetails;
 use App\Models\AccessGrant;
@@ -344,38 +345,83 @@ class VisitorIsolationTest extends TestCase
 
     /*
     |--------------------------------------------------------------------------
-    | No public surface exists yet
+    | The public surface, and its exact extent
     |--------------------------------------------------------------------------
     */
 
     #[Test]
-    public function this_phase_registers_no_route_and_no_screen(): void
+    public function the_unauthenticated_surface_is_exactly_four_routes(): void
     {
-        // The UI is the next phase. Until then there must be no way in — a
-        // half-built public endpoint on a live application is worse than none.
-        $uris = collect(app('router')->getRoutes()->getRoutes())
-            ->map(fn ($route): string => (string) $route->uri())
+        // Two capabilities and one address (ADR-015, ADR-020), and nothing
+        // else. This is the assertion that would fail if a later phase added a
+        // public endpoint without deciding to.
+        // Filtered to THIS APPLICATION'S OWN handlers rather than by an
+        // allowlist of paths: Fortify's sign-in routes, Livewire's asset and
+        // update endpoints and the framework's /up are unauthenticated by
+        // design and are not this module's business, and their paths move
+        // between versions - Livewire's carry a build hash. What must not
+        // change without a decision is which of OUR controllers a stranger can
+        // reach.
+        $ours = collect(app('router')->getRoutes()->getRoutes())
+            ->filter(fn ($route): bool => ! in_array('auth', $route->gatherMiddleware(), true))
+            ->map(fn ($route): string => (string) ($route->getAction('controller') ?? ''))
+            ->filter(fn (string $controller): bool => str_starts_with($controller, 'App\\'))
+            ->values()
+            ->sort()
+            ->values()
             ->all();
 
-        foreach ($uris as $uri) {
-            $this->assertStringNotContainsString('health-check', $uri);
-            $this->assertStringNotContainsString('visitor', $uri);
+        $this->assertSame([
+            // ADR-015: a capability. The token names one enrolment and expires.
+            'App\\Http\\Controllers\\External\\ExternalFormController@show',
+            'App\\Http\\Controllers\\External\\ExternalFormController@store',
+            // ADR-020: an address. It names nobody and authorises nothing.
+            'App\\Http\\Controllers\\Visitors\\HealthCheckController@show',
+            'App\\Http\\Controllers\\Visitors\\HealthCheckController@store',
+        ], $ours);
+
+        // And no Livewire component of ours is reachable without signing in: a
+        // component is a set of callable endpoints, so exposing one to
+        // strangers exposes every public method it will ever have.
+        foreach (collect(app('router')->getRoutes()->getRoutes())
+            ->filter(fn ($route): bool => ! in_array('auth', $route->gatherMiddleware(), true)) as $route) {
+            $this->assertStringNotContainsString(
+                'App\\Livewire',
+                (string) ($route->getAction('controller') ?? ''),
+                'A Livewire component must not be reachable unauthenticated.',
+            );
         }
     }
 
     #[Test]
-    public function the_only_unauthenticated_surface_is_still_the_two_external_form_routes(): void
+    public function the_public_health_check_is_an_address_and_not_a_capability(): void
     {
-        $unauthenticated = collect(app('router')->getRoutes()->getRoutes())
-            ->filter(fn ($route): bool => ! in_array('auth', $route->gatherMiddleware(), true))
-            ->map(fn ($route): string => $route->methods()[0].' /'.ltrim((string) $route->uri(), '/'))
-            ->values()
-            ->all();
+        // The whole point of a permanent printed QR code: no token, no
+        // version, no id of any kind in the path, so the code keeps working
+        // when the questionnaire is reauthored (ADR-020).
+        $route = app('router')->getRoutes()->getByName('visitors.health-check');
 
-        foreach ($unauthenticated as $route) {
-            $this->assertStringNotContainsString('visitor', strtolower($route));
+        $this->assertNotNull($route);
+        $this->assertSame('health-check', $route->uri());
+        $this->assertSame([], $route->parameterNames());
+        $this->assertSame(route('visitors.health-check'), app(PublicAssessmentLink::class)->url());
+    }
+
+    #[Test]
+    public function every_internal_visitor_route_is_authenticated_and_permissioned(): void
+    {
+        $internal = collect(app('router')->getRoutes()->getRoutes())
+            ->filter(fn ($route): bool => str_starts_with((string) $route->uri(), 'visitors'))
+            ->values();
+
+        $this->assertCount(3, $internal, 'Expected the list, the QR download and the detail screen.');
+
+        foreach ($internal as $route) {
+            $middleware = $route->gatherMiddleware();
+
+            $this->assertContains('auth', $middleware, "[{$route->uri()}] must be authenticated.");
+            $this->assertContains('active', $middleware, "[{$route->uri()}] must refuse a deactivated user.");
+            $this->assertContains('can:visitors.view', $middleware, "[{$route->uri()}] must ask for visitors.view.");
         }
-
-        $this->assertContains('GET /external/forms/{token}', $unauthenticated);
     }
 }

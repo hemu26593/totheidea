@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace App\Domain\Visitors;
 
+use App\Enums\AuditAction;
 use App\Models\VisitorAssessment;
 use App\Models\VisitorAssessmentQuestion;
 use App\Models\VisitorAssessmentRating;
 use App\Models\VisitorAssessmentScore;
 use App\Models\VisitorAssessmentVersion;
+use App\Services\AuditLogger;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
@@ -40,18 +43,24 @@ class VisitorAssessmentService
     public function __construct(
         private readonly ManufacturingHealthCheck $healthCheck,
         private readonly HealthCheckScorer $scorer,
+        private readonly AuditLogger $audit,
     ) {}
 
     /**
      * Record a visitor's completed assessment against the published version.
      *
      * @param  array<array-key, mixed>  $ratings  question id => rating
+     * @param  string|null  $submissionToken  the sitting this came from; see recordAgainst()
      *
      * @throws RuntimeException when no version of the instrument is published
      * @throws \InvalidArgumentException when the ratings are incomplete or out of range
      */
-    public function record(VisitorDetails $details, array $ratings, ?string $ip = null): VisitorAssessment
-    {
+    public function record(
+        VisitorDetails $details,
+        array $ratings,
+        ?string $ip = null,
+        ?string $submissionToken = null,
+    ): VisitorAssessment {
         $version = $this->healthCheck->publishedVersion();
 
         if ($version === null) {
@@ -61,7 +70,7 @@ class VisitorAssessmentService
             );
         }
 
-        return $this->recordAgainst($version, $details, $ratings, $ip);
+        return $this->recordAgainst($version, $details, $ratings, $ip, $submissionToken);
     }
 
     /**
@@ -73,6 +82,22 @@ class VisitorAssessmentService
      * the public form can resolve the version once, render it, and then record
      * against the same one it rendered.
      *
+     * ONE ASSESSMENT PER SITTING. $submissionToken identifies the filling-in,
+     * not the visitor: it is issued server-side when the form is rendered and
+     * comes back with the answers. A double-tapped Submit button and a POST
+     * the browser retried after a stalled connection both arrive carrying the
+     * SAME token, and both must leave exactly one assessment behind.
+     *
+     * The guarantee is the UNIQUE INDEX, not the check below it. The check
+     * saves the work in the ordinary case; the index is what holds when two
+     * requests race, which is precisely the case a double-tap creates. On
+     * losing that race the whole transaction rolls back - no orphan ratings,
+     * no half-scored assessment - and the row the winner wrote is returned, so
+     * the visitor sees one confirmation either way.
+     *
+     * Passing no token records unconditionally. That is the console and test
+     * path: there is no sitting to be idempotent about.
+     *
      * @param  array<array-key, mixed>  $ratings  question id => rating
      */
     public function recordAgainst(
@@ -80,7 +105,16 @@ class VisitorAssessmentService
         VisitorDetails $details,
         array $ratings,
         ?string $ip = null,
+        ?string $submissionToken = null,
     ): VisitorAssessment {
+        if ($submissionToken !== null) {
+            $already = $this->bySubmissionToken($submissionToken);
+
+            if ($already !== null) {
+                return $already;
+            }
+        }
+
         $questions = $version->questions()->get();
 
         // Validated BEFORE the transaction opens: a refusal here is a bad
@@ -89,19 +123,67 @@ class VisitorAssessmentService
 
         $scorecard = $this->scorer->score($questions, $sheet);
 
-        return DB::transaction(function () use ($version, $details, $sheet, $scorecard, $questions, $ip): VisitorAssessment {
-            $assessment = new VisitorAssessment;
-            $assessment->forceFill(array_merge($details->toAttributes(), [
-                'visitor_assessment_version_id' => $version->getKey(),
-                'submitted_at' => now(),
-                'submitted_ip' => $ip,
-            ]))->save();
+        try {
+            return DB::transaction(function () use ($version, $details, $sheet, $scorecard, $questions, $ip, $submissionToken): VisitorAssessment {
+                $assessment = new VisitorAssessment;
+                $assessment->forceFill(array_merge(
+                    $details->toAttributes(),
+                    VisitorIdentity::for($details)->toAttributes(),
+                    [
+                        'visitor_assessment_version_id' => $version->getKey(),
+                        'submitted_at' => now(),
+                        'submitted_ip' => $ip,
+                        'submission_token' => $submissionToken,
+                    ],
+                ))->save();
 
-            $this->writeRatings($assessment, $questions, $sheet);
-            $this->writeScores($assessment, $scorecard);
+                $this->writeRatings($assessment, $questions, $sheet);
+                $this->writeScores($assessment, $scorecard);
 
-            return $assessment->fresh();
-        });
+                // An unauthenticated write path with no trail is a blind spot.
+                // There is no user and no grant here, so this is a System
+                // entry - and the one thing worth recording about it is that a
+                // lead arrived, from where, scoring what.
+                $this->audit->log(
+                    action: AuditAction::VisitorAssessmentRecorded,
+                    auditable: $assessment,
+                    newValues: [
+                        'company_name' => $assessment->company_name,
+                        'overall_score' => $scorecard->overall->raw,
+                        'band' => $scorecard->overall->band,
+                        'scheme_version' => $scorecard->schemeVersion,
+                    ],
+                );
+
+                return $assessment->fresh();
+            });
+        } catch (UniqueConstraintViolationException $e) {
+            // Lost the race on submission_token. The other request wrote a
+            // complete assessment; this one wrote nothing.
+            $winner = $submissionToken === null ? null : $this->bySubmissionToken($submissionToken);
+
+            if ($winner !== null) {
+                return $winner;
+            }
+
+            // A unique violation on anything else is a real fault and is not
+            // this method's to swallow.
+            throw $e;
+        }
+    }
+
+    /**
+     * The assessment already recorded for a sitting, if there is one.
+     */
+    public function bySubmissionToken(string $submissionToken): ?VisitorAssessment
+    {
+        if (trim($submissionToken) === '') {
+            return null;
+        }
+
+        return VisitorAssessment::query()
+            ->where('submission_token', $submissionToken)
+            ->first();
     }
 
     /**
@@ -180,6 +262,55 @@ class VisitorAssessmentService
                 ->all(),
             schemeVersion: (string) $overall->scheme_version,
         );
+    }
+
+    /**
+     * The newest OVERALL score for each of several assessments, for the leads
+     * list.
+     *
+     * Here rather than in the component for the same reason storedScorecard()
+     * is: "the current score" means "the newest computation", and a screen
+     * that picked a row by any other rule would quietly disagree with the
+     * detail page next to it. Two queries, no join - portable, and the
+     * newest-wins rule is applied in one place.
+     *
+     * @param  array<int, int>  $assessmentIds
+     * @return array<int, ScoreLine> keyed by assessment id
+     */
+    public function latestOverallScores(array $assessmentIds): array
+    {
+        if ($assessmentIds === []) {
+            return [];
+        }
+
+        $rows = VisitorAssessmentScore::query()
+            ->whereIn('visitor_assessment_id', $assessmentIds)
+            ->where('scope', 'overall')
+            ->orderByDesc('computed_at')
+            ->orderByDesc('id')
+            ->get();
+
+        $out = [];
+
+        foreach ($rows as $row) {
+            $id = (int) $row->visitor_assessment_id;
+
+            // Ordered newest first, so the first one seen for an assessment is
+            // the current one and later rows are superseded computations.
+            if (array_key_exists($id, $out)) {
+                continue;
+            }
+
+            $out[$id] = new ScoreLine(
+                scope: (string) $row->scope,
+                dimension: $row->dimension === null ? null : (string) $row->dimension,
+                raw: (int) $row->raw_score,
+                max: (int) $row->max_score,
+                band: (string) $row->band,
+            );
+        }
+
+        return $out;
     }
 
     /**

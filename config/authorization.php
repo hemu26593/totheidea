@@ -138,6 +138,11 @@ return [
             // entitled to see participants without being entitled to see the
             // commercial pipeline, and the reverse.
             'visitors.view',
+            // Ruling on whether two leads are the same business (ADR-020).
+            // SEPARATE FROM READING, because it is a write: the verdict is what
+            // the next person to open the lead will treat as settled. It does
+            // not permit editing an assessment - nothing does.
+            'visitors.review',
         ],
 
         'Documents and notes' => [
@@ -249,6 +254,7 @@ return [
             'access_grants.revoke',
 
             'visitors.view',
+            'visitors.review',
 
             'documents.manage',
             'notes.manage',
@@ -323,10 +329,12 @@ return [
             'access_grants.issue',
             'access_grants.revoke',
 
-            // Staff runs the consultation a health check leads to, so it reads
-            // leads. Export stays behind reports.export, which Staff does not
-            // hold.
+            // Staff runs the consultation a health check leads to, so it
+            // reads leads, and rules on whether a lead is the same business as
+            // an earlier one - they are the people who recognise the company.
+            // Export stays behind reports.export, which Staff does not hold.
             'visitors.view',
+            'visitors.review',
 
             'documents.manage',
             'notes.manage',

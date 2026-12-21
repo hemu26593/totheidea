@@ -1104,3 +1104,164 @@ that: the only unauthenticated surface in the application is still the two
 external form routes of ADR-015. The public URL and the QR code are a later
 phase, and when they arrive the token is not the authority — there is nothing to
 authorize, because a visitor assessment grants access to nothing.
+
+---
+
+## ADR-020: The public health check is an address, not a capability
+
+**Status:** Accepted
+**Date:** 2026-12-21
+
+### Context
+
+ADR-019 built the visitor health-check domain with no route and no screen. This
+decision adds the three surfaces that make it usable: one permanent public form
+for visitors, a printable QR code that resolves to it, and the internal
+Visitors & leads list and detail screens.
+
+The application already had exactly one unauthenticated surface — the external
+participant form of ADR-015 — and that one is built on a very specific idea: the
+token *is* the authority. It is re-validated from the database on every request,
+it is scoped to one customer's one form, and spending it is a write. Reusing
+that shape here was the obvious first instinct and it is wrong, because the two
+surfaces answer different questions.
+
+An ADR-015 link answers **"may this person see this form?"**. There is
+customer-owned data behind it, so something has to decide. The health-check URL
+answers nothing: there is no record behind it, no customer, no prior
+relationship, and nothing to read. It is printed on a banner at an exhibition
+and handed to strangers. A capability that everyone holds is not a capability —
+it is an address.
+
+That distinction is not pedantry. It decides what the URL may contain (nothing
+per-visitor, or printed material expires), what it may reveal (nothing about
+anyone who answered before), what rate limiting means (a hall full of people
+behind one NAT address is normal traffic, not an attack), and what "submitted
+twice" means (one person's phone, not two claims on one grant).
+
+Three further forces shaped this phase:
+
+1. **Exhibition-hall networks drop requests.** A visitor on a shared stand
+   connection taps Submit, sees nothing happen, and taps again. The browser
+   itself may retry a POST it believes was lost. Both produce two identical
+   requests, and both must produce one assessment.
+2. **The same business answers more than once.** The client expects a manufacturer
+   to retake the health check later, and expects two colleagues from one company
+   to answer separately. Those are different events with the same company name,
+   and the staff screen has to tell them apart without the application guessing.
+3. **Phase 1's rows are immutable.** `VisitorAssessment` blocks `update` and
+   `delete` on the model itself, not merely in the policy. Anything this phase
+   learns about an assessment after the fact cannot be written onto it.
+
+### Decision
+
+**The public form is a plain HTML form, not a Livewire component.** A Livewire
+component is a set of publicly invocable endpoints; exposing one anonymously
+means every public method on it is an anonymous endpoint. A `<form method="POST">`
+has exactly one. It also works with JavaScript disabled and survives a single
+failed request without losing the sitting, which matters more on a stand
+connection than live validation does.
+
+**Idempotency is a UNIQUE index, not a disabled button.** The server issues a
+`submission_token` when it renders the form, the form carries it back, and
+`visitor_assessments.submission_token` is UNIQUE. `VisitorAssessmentService`
+checks for the token before it writes and catches
+`UniqueConstraintViolationException` if the check and the insert race: the loser
+rolls back its whole transaction and returns the winner's assessment. The
+disabled Submit button and the re-rendered confirmation are courtesies on top.
+The guarantee is in the schema, where a slow connection cannot reach it.
+
+The confirmation is **rendered from the POST**, not redirected to. A redirect
+would turn a reload into a fresh GET and a fresh token; rendering directly means
+a reload re-posts the same token, which by the rule above writes nothing.
+
+**A repeat is a fact; a possible repeat is a question.** Those are different
+kinds of claim and they are stored differently:
+
+- *Repeat assessment* — same normalised company **and** same normalised email.
+  This is derived on read by `RepeatAssessmentResolver` from
+  `company_key`/`email_key` and is never stored as a verdict. The preceding
+  assessment is whichever one of that identity was submitted immediately before,
+  so a third sitting links to the second and the second to the first.
+- *Possible repeat* — same normalised company and same normalised mobile, with a
+  **different** email. The application cannot know whether that is one person
+  with two addresses or two colleagues sharing an office number, so it does not
+  decide. An authorized user confirms or dismisses it, and that decision is a row
+  in `visitor_match_reviews` — a separate table, with its own actor, timestamp
+  and audit entry.
+
+Keeping the verdict in its own table is what lets Phase 1's immutability stand.
+There is no `status`, `reviewed_at`, `is_duplicate` or `repeat_of_id` column on
+`visitor_assessments`, and `SchemaIntegrityTest` asserts that there is not.
+
+**The normalised keys are an index of what the visitor typed, not a judgement
+about it.** `VisitorIdentity` lowercases and strips non-alphanumerics from the
+company, lowercases and trims the email, and keeps the last ten digits of the
+mobile so that `+91 98765 43210` and `098765 43210` match. It deliberately does
+*not* strip legal suffixes, undo Gmail's dots and plus-addressing, or
+transliterate: each of those would merge two businesses that a human can tell
+apart, and a false merge is worse than a missed one when the output is a sales
+conversation. The original values are stored untouched alongside.
+
+**The QR code encodes the bare URL and nothing else.** It is rendered as SVG, so
+it is vector art at any print size and needs no imaging extension, and it is
+generated on demand from `route('visitors.health-check')` rather than stored.
+There is no version, campaign or token in the query string, so printed material
+stays valid when the questionnaire's published version changes — which is the
+whole point of a permanent code. `bacon/bacon-qr-code` was already present as a
+transitive dependency of Laravel Fortify; this phase promotes it to a direct
+requirement rather than adding one.
+
+**The visitor sees a confirmation and nothing else.** No score, no band, no
+indication that the application recognised their company, and no link to an
+earlier assessment. A public form that reveals "we have seen you before" reveals
+one business's activity to whoever is holding the phone.
+
+**Reviewing a match is its own permission.** `visitors.view` is a read;
+confirming or dismissing a possible repeat is a write, so it is
+`visitors.review`, granted explicitly to Admin and Staff in
+`config/authorization.php`. The Livewire screens authorize in `mount()` and again
+in `render()` and in every action, the assessment identifier is `#[Locked]`, and
+`Show::decide()` re-reads the assessment and re-checks that the candidate is one
+the resolver actually produced before it writes — a request body cannot nominate
+an arbitrary pair.
+
+**`city` and `industry` became optional.** The brief requires name, company,
+mobile and email; everything else is a nicety. A required field a visitor cannot
+answer is a lead lost at the stand, so `VisitorDetails` takes them as nullable
+and the columns were made nullable to match. The four identifying fields stay
+required, and every rating stays required — zero is an answer, blank is not.
+
+**Rate limits are deliberately generous** (`config/visitors.php`: 120 opens and
+40 submissions per minute per IP). A QR code at a trade fair means a hundred
+visitors sharing one NAT address; a limit tuned for a login form would refuse
+the event it exists to serve. There is deliberately no "enabled" switch: a
+permanent printed URL that an operator can silently turn off is a dead end
+nobody notices.
+
+### Consequences
+
+The application now has **four** unauthenticated routes, not two, and the tests
+that policed "exactly two" were extended rather than relaxed.
+`VisitorIsolationTest` asserts the exact four controller methods, that no
+Livewire component is reachable unauthenticated, and separately that the public
+health check is an address and not a capability — it accepts no identifier of
+any kind from the request. `ExternalFormAccessTest`,
+`ExternalAccessUatTest` and `RouteAuthorizationTest` each name the new routes
+with the reason they are public, so adding a fifth still breaks a test.
+
+Three things remain open and are not faults:
+
+- **CSRF applies to the public POST.** A visitor who leaves the form open past
+  the session lifetime gets a 419 and loses their answers. The alternative —
+  exempting the route — trades a rare annoyance for a permanently forgeable
+  endpoint, so the token stays. If it proves to bite in the field, the fix is a
+  longer session lifetime for that one route, not an exemption.
+- **No honeypot or CAPTCHA.** Both reject real visitors some of the time, and at
+  this volume a junk lead costs a staff member ten seconds while a rejected one
+  costs a customer. Revisit when there is evidence of abuse, not before.
+- **Still no visitor-facing result.** The visitor is told their assessment was
+  submitted, and that is all the application promises. Drafting, approving and
+  delivering the report is Phase 3, under ADR-014's two-person rule and with the
+  parallel provenance record ADR-019 specifies — `ai_generations` still cannot be
+  reused, because it demands a customer and a requester a visitor does not have.

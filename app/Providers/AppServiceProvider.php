@@ -14,10 +14,12 @@ use App\Exceptions\AiProviderNotConfiguredException;
 use App\Listeners\RecordAuthenticationAudit;
 use App\Models\User;
 use App\Policies\UserPolicy;
+use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Rules\Password;
 
@@ -39,6 +41,31 @@ class AppServiceProvider extends ServiceProvider
 
         $this->registerSuperAdminGate();
         $this->configurePasswordRules();
+        $this->registerVisitorRateLimiters();
+    }
+
+    /**
+     * Volume limits for the public health check (ADR-020).
+     *
+     * Named limiters rather than numbers in routes/web.php, because the right
+     * number depends on where the QR code is standing: a limit that is
+     * sensible on a visiting card is wrong in an exhibition hall, where every
+     * visitor shares the venue's single public IP.
+     *
+     * These bound VOLUME and nothing else. Unlike the access-grant limiter,
+     * there is no guessing to slow down here - the address is public and names
+     * nothing - so a 429 on this path means "too many people at once", never
+     * "somebody is probing".
+     */
+    private function registerVisitorRateLimiters(): void
+    {
+        RateLimiter::for('visitor-form-open', fn (Request $request): Limit => Limit::perMinute(
+            (int) config('visitors.public_form.open_per_minute', 120)
+        )->by($request->ip() ?? 'unknown'));
+
+        RateLimiter::for('visitor-form-submit', fn (Request $request): Limit => Limit::perMinute(
+            (int) config('visitors.public_form.submit_per_minute', 40)
+        )->by($request->ip() ?? 'unknown'));
     }
 
     /**

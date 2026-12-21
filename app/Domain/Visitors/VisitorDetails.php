@@ -16,11 +16,16 @@ use InvalidArgumentException;
  * is the point: the type itself is what stops a later screen treating a
  * visitor as a participant (ADR-019).
  *
+ * FOUR FIELDS ARE REQUIRED, AND ONLY FOUR: name, company, mobile and email.
+ * Those are what make the lead reachable and attributable - without them there
+ * is nobody to send a report to and nothing to file it under. Everything else
+ * in the block is optional, because the workbook marks nothing in it as
+ * mandatory and a lead refused over a blank "Industry" is a lead lost for no
+ * reason (ADR-020).
+ *
  * Annual turnover is kept as free text because the source calls it a "Range"
  * and defines no buckets; employee count and years in operation are whole
- * numbers because the source names them as counts. Both are optional, because
- * the workbook marks nothing in this block as mandatory and refusing an
- * assessment over a blank turnover figure would lose the lead.
+ * numbers because the source names them as counts.
  */
 final readonly class VisitorDetails
 {
@@ -29,8 +34,8 @@ final readonly class VisitorDetails
         public string $companyName,
         public string $mobile,
         public string $email,
-        public string $city,
-        public string $industry,
+        public ?string $city = null,
+        public ?string $industry = null,
         public ?string $annualTurnoverRange = null,
         public ?int $employeeCount = null,
         public ?int $yearsInOperation = null,
@@ -41,8 +46,6 @@ final readonly class VisitorDetails
             'company name' => $companyName,
             'mobile number' => $mobile,
             'email address' => $email,
-            'city' => $city,
-            'industry' => $industry,
         ] as $field => $value) {
             if (trim($value) === '') {
                 throw new InvalidArgumentException("A visitor's {$field} is required.");
@@ -74,11 +77,9 @@ final readonly class VisitorDetails
             'company_name' => trim($this->companyName),
             'mobile' => trim($this->mobile),
             'email' => trim($this->email),
-            'city' => trim($this->city),
-            'industry' => trim($this->industry),
-            'annual_turnover_range' => $this->annualTurnoverRange === null
-                ? null
-                : (trim($this->annualTurnoverRange) ?: null),
+            'city' => self::optional($this->city),
+            'industry' => self::optional($this->industry),
+            'annual_turnover_range' => self::optional($this->annualTurnoverRange),
             'employee_count' => $this->employeeCount,
             'years_in_operation' => $this->yearsInOperation,
             'assessment_date' => ($this->assessmentDate ?? Carbon::now())->toDateString(),
@@ -100,11 +101,23 @@ final readonly class VisitorDetails
             'company_name' => ['required', 'string', 'max:150'],
             'mobile' => ['required', 'string', 'max:30'],
             'email' => ['required', 'string', 'email', 'max:255'],
-            'city' => ['required', 'string', 'max:100'],
-            'industry' => ['required', 'string', 'max:120'],
+            'city' => ['nullable', 'string', 'max:100'],
+            'industry' => ['nullable', 'string', 'max:120'],
             'annual_turnover_range' => ['nullable', 'string', 'max:60'],
             'employee_count' => ['nullable', 'integer', 'min:0', 'max:1000000'],
             'years_in_operation' => ['nullable', 'integer', 'min:0', 'max:200'],
         ];
+    }
+
+    /**
+     * A blank optional field is stored as NULL, never as an empty string.
+     *
+     * An HTML form posts an untouched text input as "", and two
+     * representations of "not given" in one column means every later query has
+     * to remember both.
+     */
+    private static function optional(?string $value): ?string
+    {
+        return $value === null ? null : (trim($value) ?: null);
     }
 }

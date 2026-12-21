@@ -94,8 +94,8 @@ The repository contains the Laravel technical foundation, **authentication and
 role-based authorization** (ADR-007 … ADR-014), the **complete BMP domain layer**
 (all 42 tables, their models, services and policies), the **internal staff
 application UI** built on top of it, the **external participant form
-surface** (ADR-015), and the **visitor health-check domain** (ADR-019), which
-has no UI yet.
+surface** (ADR-015), the **visitor health-check domain** (ADR-019) and its
+**public form, QR code and internal leads screens** (ADR-020).
 
 Programme entry is one action (ADR-016). Every customer here is already a
 confirmed customer, so creating one, entering the person we deal with and
@@ -114,12 +114,23 @@ add an onboarding or activation step, and do not reintroduce payment: this
 application tracks no payment information, and the column, trigger and config
 that once did are gone.
 
-External participation is two unauthenticated routes, `GET` and `POST`
-`/external/forms/{token}`, and nothing else. The token is the whole authority:
-it is re-validated from the database on every request, no customer, enrolment,
-form or submission id is accepted from the request, and `GET` consumes nothing
-while only submitting spends a use. This is a capability, not an account —
-there is still no customer login, password, guard, session or dashboard.
+The application has exactly **four** unauthenticated routes, and they are two
+different kinds of thing. Do not add a fifth without an ADR; four tests assert
+the exact list.
+
+External participation is `GET` and `POST` `/external/forms/{token}` (ADR-015).
+The token is the whole authority: it is re-validated from the database on every
+request, no customer, enrolment, form or submission id is accepted from the
+request, and `GET` consumes nothing while only submitting spends a use. This is
+a **capability**, not an account — there is still no customer login, password,
+guard, session or dashboard.
+
+The public health check is `GET` and `POST` `/health-check` (ADR-020). It is an
+**address**, not a capability: it carries no token, authorizes nothing, and
+accepts no identifier of any kind from the request. Anyone may open it, so it
+must never reveal that a business has answered before — no match, no earlier
+assessment, no score. Its QR code encodes the bare URL with no query string,
+which is what keeps printed material valid across questionnaire versions.
 
 The **Participant Business Analysis Questionnaire** (ADR-018) is the client's
 own instrument and real reference content, published by
@@ -147,8 +158,9 @@ any stored answer cleared by `SubmissionService::pruneHiddenAnswers()`. Do not
 grow it into an expression language.
 
 The **Manufacturing Business Health Check 360°** (ADR-019) is a lead-generation
-instrument with its own five tables, published by `ManufacturingHealthCheckSeeder`
-from the canonical definition in `App\Domain\Visitors\ManufacturingHealthCheck`.
+instrument with its own tables — five from ADR-019, plus `visitor_match_reviews`
+from ADR-020 — published by `ManufacturingHealthCheckSeeder` from the canonical
+definition in `App\Domain\Visitors\ManufacturingHealthCheck`.
 A **visitor is not a customer**: answering it creates no customer, enrolment,
 batch assignment or access grant, no visitor table carries a `customer_id` or an
 `enrollment_id`, and `VisitorAssessmentService` accepts no `Customer`,
@@ -165,6 +177,35 @@ Every question requires an integer 0–5, zero is a valid answer, a blank is a
 validation error, and nothing supplies a default. An assessment is never
 rewritten or deleted: that is enforced on the model, not only in the policy,
 because `Gate::before` would otherwise grant a Super Admin the update.
+
+Its three surfaces (ADR-020) each carry a rule that is easy to undo by accident:
+
+- **The public form is plain HTML, not Livewire.** A Livewire component is a set
+  of publicly invocable endpoints; a `<form method="POST">` is one. Do not
+  convert it, and do not expose a Livewire component to an anonymous caller.
+- **Idempotency is the UNIQUE index on `submission_token`**, not the disabled
+  Submit button. The server issues the token, the form carries it back,
+  `VisitorAssessmentService` checks it and also catches
+  `UniqueConstraintViolationException`, and the confirmation is rendered from
+  the POST so a reload re-posts the same token and writes nothing. Do not
+  replace this with a session guard, and do not redirect after submitting.
+- **A repeat is derived; a possible repeat is reviewed.** Same normalised
+  company and email is a fact `RepeatAssessmentResolver` computes on read and
+  never stores. Same company and mobile with a different email is a question
+  only a person can answer, and the answer is a row in `visitor_match_reviews`
+  written solely by `VisitorMatchReviewService`. Do not add a `status`,
+  `reviewed_at`, `is_duplicate` or `repeat_of_id` column to
+  `visitor_assessments`: the rows stay immutable, and `SchemaIntegrityTest`
+  asserts the absence.
+- **`VisitorIdentity` is an index of what the visitor typed, not a judgement
+  about it.** Lowercase company with non-alphanumerics stripped, lowercase
+  email, last ten digits of the mobile. Do not strip legal suffixes, undo
+  Gmail's dots or plus-addressing, or transliterate — a false merge of two
+  businesses is worse than a missed one when the output is a sales conversation.
+- **`visitors.view` reads, `visitors.review` writes.** Confirming or dismissing
+  a match is a write and needs its own permission. `Show::decide()` re-reads the
+  assessment, re-authorizes, and re-checks that the candidate is one the
+  resolver produced — a request body may not nominate an arbitrary pair.
 
 Livewire components are the whole UI layer. They call domain services and never
 reimplement a rule: a screen that computes a figure the domain does not compute
@@ -190,9 +231,10 @@ an answer to any of them:
   are categorical, no mapping has been defined for Stable / Growing / Scaling /
   Expansion Ready or Operator / Manager / Leader / Visionary, and no readiness
   figure is computed or displayed anywhere.
-- **Any visitor-facing surface.** The health check has no route, no screen, no
-  public URL and no QR code yet. The only unauthenticated surface in the
-  application is still the two external form routes.
+- **Any visitor-facing result.** A visitor is told their assessment was
+  submitted and nothing more: no score, no band, no percentage, no PDF, and no
+  sign that the application recognised their company. The public form never
+  exposes a match or an earlier assessment.
 - **Visitor report generation and approval.** No builder, no draft, no
   artifact. When it is built, a draft is requested by one authorized user and
   approved by a different one, as ADR-014 requires — `ai_generations` cannot be

@@ -43,6 +43,24 @@ class VisitorAssessmentPolicy
     }
 
     /**
+     * Rule on whether a near-match is the same business (ADR-020).
+     *
+     * ITS OWN PERMISSION, not a reading of `visitors.view`, because this is a
+     * WRITE: reading a lead and concluding something about it are different
+     * acts, and a conclusion is what the next reader of the screen will treat
+     * as settled.
+     *
+     * It is NOT an exception to "nothing is updatable". A verdict is a row in
+     * visitor_match_reviews carrying who reached it and when; it does not
+     * touch the assessment, its ratings or its scores, which is why this can
+     * be permitted while update() below stays false for everyone.
+     */
+    public function review(User $actor, VisitorAssessment $assessment): bool
+    {
+        return $actor->can('visitors.review');
+    }
+
+    /**
      * Never. What a visitor answered is not editable by staff.
      */
     public function update(User $actor, VisitorAssessment $assessment): bool

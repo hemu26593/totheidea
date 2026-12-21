@@ -103,4 +103,42 @@ class VisitorAssessment extends Model
     {
         return $this->hasMany(VisitorAssessmentScore::class);
     }
+
+    /**
+     * Verdicts a person has recorded about THIS assessment being a repeat of
+     * an earlier one (ADR-020).
+     *
+     * The verdicts live in their own table precisely so that reading them
+     * never means writing here. Note the direction: these are reviews OF this
+     * assessment, pointing back at earlier candidates.
+     *
+     * @return HasMany<VisitorMatchReview, $this>
+     */
+    public function matchReviews(): HasMany
+    {
+        return $this->hasMany(VisitorMatchReview::class, 'visitor_assessment_id');
+    }
+
+    /**
+     * The visitor's own contact details, as given.
+     *
+     * Assembled here so a screen, an export and a future report all show the
+     * same block without each deciding which fields it contains.
+     *
+     * @return array<string, string|null>
+     */
+    public function contactDetails(): array
+    {
+        return [
+            'Name' => $this->visitor_name,
+            'Company' => $this->company_name,
+            'Mobile / WhatsApp' => $this->mobile,
+            'Email' => $this->email,
+            'City' => $this->city,
+            'Industry' => $this->industry,
+            'Annual turnover range' => $this->annual_turnover_range,
+            'Employee count' => $this->employee_count === null ? null : (string) $this->employee_count,
+            'Years in operation' => $this->years_in_operation === null ? null : (string) $this->years_in_operation,
+        ];
+    }
 }

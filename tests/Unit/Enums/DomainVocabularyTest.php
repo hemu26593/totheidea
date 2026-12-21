@@ -234,6 +234,10 @@ class DomainVocabularyTest extends TestCase
             'HealthBand.php',
             'HealthCheckDepartment.php',
             'StageInterpretation.php',
+            // ADR-020. What a person concluded about a possible repeat. Two
+            // cases and no third: "nobody has looked yet" is the absence of a
+            // review row, not a decision.
+            'VisitorMatchDecision.php',
         ];
 
         $files = array_map('basename', glob(dirname(__DIR__, 3).'/app/Enums/*.php'));
@@ -245,7 +249,7 @@ class DomainVocabularyTest extends TestCase
         $this->assertSame($expected, $files, 'An unlisted enum means vocabulary was reified without a decision behind it.');
 
         $this->assertCount(17, $bmp, 'The BMP vocabulary is 15 domain enums plus UserRole and AuditAction.');
-        $this->assertCount(4, $visitors, 'The visitor module declares four enums and reuses ProductivityStage.');
+        $this->assertCount(5, $visitors, 'The visitor module declares five enums and reuses ProductivityStage.');
     }
 
     #[Test]

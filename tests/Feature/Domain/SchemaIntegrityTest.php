@@ -106,6 +106,10 @@ class SchemaIntegrityTest extends TestCase
         'visitor_assessments',
         'visitor_assessment_ratings',
         'visitor_assessment_scores',
+        // ADR-020. A staff verdict on whether two leads are the same
+        // business. Separate from the answers on purpose: a conclusion about
+        // a lead has a different author from the lead itself.
+        'visitor_match_reviews',
     ];
 
     /** @var array<int, string> */
@@ -256,9 +260,9 @@ class SchemaIntegrityTest extends TestCase
     }
 
     #[Test]
-    public function the_visitor_module_adds_exactly_five_tables_and_none_of_them_owns_customer_data(): void
+    public function the_visitor_module_adds_exactly_six_tables_and_none_of_them_owns_customer_data(): void
     {
-        $this->assertCount(5, self::VISITOR_TABLES);
+        $this->assertCount(6, self::VISITOR_TABLES);
 
         foreach (self::VISITOR_TABLES as $table) {
             $this->assertTrue(Schema::hasTable($table), "Visitor table [{$table}] is missing.");
@@ -282,6 +286,47 @@ class SchemaIntegrityTest extends TestCase
                 );
             }
         }
+    }
+
+    #[Test]
+    public function the_public_form_added_only_a_sitting_token_and_normalised_contact_keys(): void
+    {
+        // ADR-020. What a PUBLIC assessment needs that a domain-only one did
+        // not - and nothing else. In particular no status, no reviewed flag,
+        // no duplicate_of: a staff conclusion lives in its own table, and an
+        // assessment is never rewritten.
+        $columns = Schema::getColumnListing('visitor_assessments');
+
+        foreach (['submission_token', 'company_key', 'email_key', 'mobile_key'] as $column) {
+            $this->assertContains($column, $columns, "Expected [visitor_assessments.{$column}].");
+        }
+
+        foreach ([
+            'status', 'state', 'reviewed_at', 'reviewed_by', 'is_duplicate',
+            'duplicate_of', 'repeat_of_id', 'customer_id', 'enrollment_id',
+        ] as $forbidden) {
+            $this->assertNotContains(
+                $forbidden,
+                $columns,
+                "[visitor_assessments.{$forbidden}] would put a later judgement on the record of what a visitor said.",
+            );
+        }
+
+        // One sitting, one assessment. Without the unique index the
+        // double-tap guard is advice rather than a guarantee.
+        $this->assertTrue(
+            collect(Schema::getIndexes('visitor_assessments'))
+                ->contains(fn (array $i): bool => $i['columns'] === ['submission_token'] && $i['unique']),
+            'visitor_assessments.submission_token must be UNIQUE.',
+        );
+
+        // The verdict table is keyed on the PAIR, so confirming twice is one
+        // state rather than two opinions.
+        $this->assertTrue(
+            collect(Schema::getIndexes('visitor_match_reviews'))
+                ->contains(fn (array $i): bool => $i['columns'] === ['visitor_assessment_id', 'matched_visitor_assessment_id'] && $i['unique']),
+            'visitor_match_reviews must be unique on the pair it compares.',
+        );
     }
 
     #[Test]

@@ -113,6 +113,19 @@ class RouteAuthorizationTest extends TestCase
             // request. Its authorization is asserted over HTTP in
             // tests/Feature/External/ExternalFormAccessTest.php.
             '#^external/forms/#',
+
+            // The public health check (ADR-020). Unauthenticated for a
+            // different reason from the one above, and the difference is the
+            // justification: the external form surface is a CAPABILITY, so it
+            // is protected by proving a token; this is an ADDRESS, and it is
+            // safe to be public because there is nothing behind it to protect.
+            // A stranger can see a blank form and post one. No stored record of
+            // any kind is readable here, no id of an existing row is accepted,
+            // and the published version and its questions are resolved
+            // server-side. Asserted over HTTP in
+            // tests/Feature/Visitors/PublicHealthCheckFormTest.php, and the
+            // extent of the surface in VisitorIsolationTest.
+            '#^health-check$#',
         ];
 
         $unprotected = collect(Route::getRoutes()->getRoutes())

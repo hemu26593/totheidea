@@ -260,16 +260,18 @@ class VisitorAssessmentRecordingTest extends TestCase
         $version = $this->published();
         $questions = $version->questions()->get();
 
-        // record() takes details, ratings and an IP. There is no parameter
-        // through which a figure could arrive, which is what keeps Laravel
-        // authoritative for every number a report rests on.
+        // record() takes details, ratings, an IP and the sitting the
+        // submission came from. There is no parameter through which a FIGURE
+        // could arrive, which is what keeps Laravel authoritative for every
+        // number a report rests on. A closed list, so a fifth parameter has to
+        // be justified here before it can exist.
         $signature = new \ReflectionMethod(VisitorAssessmentService::class, 'record');
         $parameters = array_map(
             fn (\ReflectionParameter $p): string => $p->getName(),
             $signature->getParameters(),
         );
 
-        $this->assertSame(['details', 'ratings', 'ip'], $parameters);
+        $this->assertSame(['details', 'ratings', 'ip', 'submissionToken'], $parameters);
 
         $assessment = app(VisitorAssessmentService::class)->record($this->details(), $this->ratings($questions, 5));
         $this->assertSame(175, $assessment->scores()->where('scope', 'overall')->sole()->raw_score);
@@ -342,15 +344,16 @@ class VisitorAssessmentRecordingTest extends TestCase
     */
 
     #[Test]
-    public function the_six_identifying_details_are_required(): void
+    public function the_four_identifying_details_are_required(): void
     {
+        // Name, company, number and email. Those are what make a lead
+        // reachable and attributable - without them there is nobody to send a
+        // report to and nothing to file it under (ADR-020).
         foreach ([
-            'visitor name' => ['', 'Co', '9', 'a@b.test', 'City', 'Industry'],
-            'company name' => ['Name', '', '9', 'a@b.test', 'City', 'Industry'],
-            'mobile number' => ['Name', 'Co', '', 'a@b.test', 'City', 'Industry'],
-            'email address' => ['Name', 'Co', '9', '', 'City', 'Industry'],
-            'city' => ['Name', 'Co', '9', 'a@b.test', '', 'Industry'],
-            'industry' => ['Name', 'Co', '9', 'a@b.test', 'City', ''],
+            'visitor name' => ['', 'Co', '9', 'a@b.test'],
+            'company name' => ['Name', '', '9', 'a@b.test'],
+            'mobile number' => ['Name', 'Co', '', 'a@b.test'],
+            'email address' => ['Name', 'Co', '9', ''],
         ] as $field => $args) {
             try {
                 new VisitorDetails(...$args);
@@ -359,6 +362,60 @@ class VisitorAssessmentRecordingTest extends TestCase
                 $this->assertStringContainsString($field, $e->getMessage());
             }
         }
+    }
+
+    #[Test]
+    public function every_other_business_field_is_optional(): void
+    {
+        // A lead refused over a blank "Industry" is a lead lost for no reason,
+        // and the workbook marks nothing in that block as mandatory (ADR-020).
+        $version = $this->published();
+
+        $assessment = app(VisitorAssessmentService::class)->record(
+            new VisitorDetails(
+                visitorName: 'Name',
+                companyName: 'Co',
+                mobile: '9876543210',
+                email: 'a@b.test',
+            ),
+            $this->ratings($version->questions()->get(), 3),
+        );
+
+        // Blank is stored as NULL, never as an empty string: two
+        // representations of "not given" in one column means every later query
+        // has to remember both.
+        $this->assertNull($assessment->city);
+        $this->assertNull($assessment->industry);
+        $this->assertNull($assessment->annual_turnover_range);
+        $this->assertNull($assessment->employee_count);
+        $this->assertNull($assessment->years_in_operation);
+
+        // And it is a complete assessment regardless.
+        $this->assertSame(35, $assessment->ratings()->count());
+        $this->assertSame(105, $assessment->scores()->where('scope', 'overall')->sole()->raw_score);
+    }
+
+    #[Test]
+    public function a_blank_optional_field_is_stored_as_null(): void
+    {
+        $version = $this->published();
+
+        $assessment = app(VisitorAssessmentService::class)->record(
+            new VisitorDetails(
+                visitorName: 'Name',
+                companyName: 'Co',
+                mobile: '9876543210',
+                email: 'a@b.test',
+                city: '   ',
+                industry: '',
+                annualTurnoverRange: ' ',
+            ),
+            $this->ratings($version->questions()->get(), 1),
+        );
+
+        $this->assertNull($assessment->city);
+        $this->assertNull($assessment->industry);
+        $this->assertNull($assessment->annual_turnover_range);
     }
 
     #[Test]

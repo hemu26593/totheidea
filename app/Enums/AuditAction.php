@@ -109,6 +109,20 @@ enum AuditAction: string
     case AiApproved = 'ai.approved';
     case AiRejected = 'ai.rejected';
 
+    // Visitors and leads (ADR-019, ADR-020)
+    //
+    // A visitor assessment arrives on a public URL with no user behind it, so
+    // its entry is an ActorSource::System write - the only kind of write in
+    // this application that is neither an internal user nor an access grant.
+    // It is recorded because an unauthenticated write path with no trail is a
+    // blind spot, exactly as access_grant.denied is.
+    case VisitorAssessmentRecorded = 'visitor_assessment.recorded';
+    // A staff verdict on whether two leads are the same business. Recorded
+    // because it is a judgement that changes how a lead is read, and because
+    // changing one's mind later should show as a change rather than replace
+    // the earlier conclusion silently.
+    case VisitorMatchReviewed = 'visitor_match.reviewed';
+
     public function label(): string
     {
         return match ($this) {
@@ -164,6 +178,8 @@ enum AuditAction: string
             self::AiGenerated => 'AI generation created',
             self::AiApproved => 'AI generation approved',
             self::AiRejected => 'AI generation rejected',
+            self::VisitorAssessmentRecorded => 'Health check submitted by a visitor',
+            self::VisitorMatchReviewed => 'Possible repeat assessment reviewed',
         };
     }
 
