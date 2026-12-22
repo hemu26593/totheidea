@@ -78,19 +78,77 @@ BMP_SUPER_ADMIN_PASSWORD=                # leave empty: one is generated and pri
 AI_PROVIDER=null                         # 'anthropic' + a key to enable generation
 ANTHROPIC_API_KEY=
 
-AI_VISITOR_REPORT_PROVIDER=openai        # resolved separately from AI_PROVIDER
-OPENAI_API_KEY=                          # required for visitor reports (ADR-023)
-OPENAI_MODEL=gpt-6.3-astra               # verified: Responses API + structured outputs
-OPENAI_STORE_RESPONSES=false             # the API retains responses 30 days otherwise
-AI_VISITOR_REPORT_QUEUE=                 # defaults to AI_QUEUE, then the default queue
+AI_VISITOR_REPORT_PROVIDER=cloudflare    # resolved separately from AI_PROVIDER (ADR-025)
+CLOUDFLARE_AI_ACCOUNT_ID=                # required for visitor reports
+CLOUDFLARE_AI_API_TOKEN=                 # required — Workers AI Read AND Edit
+CLOUDFLARE_AI_MODEL=@cf/google/gemma-4-26b-a4b-it   # on the Workers Free plan
+AI_VISITOR_REPORT_QUEUE=ai               # name it; an empty value is NOT an absent one
 VISITOR_REPORTS_DISK=                    # defaults to REPORTS_DISK — keep it PRIVATE
 ```
 
-**Visitor reports need a queue worker and a key.** Without a worker (section 6)
-a draft sits at *Drafting* forever; without `OPENAI_API_KEY` it settles as
-*Draft failed* with a readable reason, and the assessment, its answers and its
-scores are untouched. Neither state loses data, and authorized staff can retry
-from the lead's detail screen once the cause is fixed.
+**Visitor reports need a queue worker and two Cloudflare values.** Without a
+worker (section 6) a draft sits at *Drafting* forever; without the account id or
+the token it settles as *Draft failed* naming the missing variable, and the
+assessment, its answers and its scores are untouched. Neither state loses data,
+and authorized staff can retry from the lead's detail screen once the cause is
+fixed.
+
+**Check what is configured without calling anything:**
+
+```bash
+php artisan visitor-reports:status
+```
+
+It prints the provider, model, queue and whether each credential is present —
+true or false, never a value. It makes no API call, so it is safe on production
+and safe to paste into a ticket.
+
+### 2a. Cutting over from OpenAI (ADR-025)
+
+Visitor report drafting moved from OpenAI to Cloudflare Workers AI. If this
+deployment predates that change, its `.env` still says
+`AI_VISITOR_REPORT_PROVIDER=openai`.
+
+**That value is now refused.** The application still boots, still serves the
+public form, still records assessments and still serves every existing
+download — but a draft settles as *Draft failed* reading *"AI_VISITOR_REPORT_PROVIDER=openai
+is no longer supported…"*. It is refused rather than redirected on purpose:
+obeying it keeps calling a provider whose quota is gone, and silently switching
+it would hand you reports from a model you did not choose.
+
+Replace these lines:
+
+```diff
+-AI_VISITOR_REPORT_PROVIDER=openai
+-OPENAI_API_KEY=sk-...
+-OPENAI_MODEL=gpt-6.3-astra
+-OPENAI_STORE_RESPONSES=false
++AI_VISITOR_REPORT_PROVIDER=cloudflare
++CLOUDFLARE_AI_ACCOUNT_ID=<account id>
++CLOUDFLARE_AI_API_TOKEN=<token with Workers AI Read + Edit>
++CLOUDFLARE_AI_MODEL=@cf/google/gemma-4-26b-a4b-it
+```
+
+Then:
+
+```bash
+php artisan config:cache          # or config:clear if you do not cache
+php artisan queue:restart         # a RUNNING worker holds the OLD configuration
+php artisan visitor-reports:status
+```
+
+**Which old settings can be retired safely:**
+
+| Setting | Retire? |
+|---|---|
+| `OPENAI_MODEL`, `OPENAI_STORE_RESPONSES`, `OPENAI_STRICT_SCHEMA`, `OPENAI_MAX_OUTPUT_TOKENS`, `OPENAI_TIMEOUT`, `OPENAI_BASE_URL`, `OPENAI_ORGANIZATION`, `OPENAI_PROJECT`, `OPENAI_SCHEMA_NAME` | **Yes**, if `AI_PROVIDER` is not `openai`. Visitor reports read none of them. |
+| `OPENAI_API_KEY` | **Yes**, if `AI_PROVIDER` is not `openai`. Revoke it at OpenAI too — an unused key is still a live key. |
+| `AI_VISITOR_REPORT_QUEUE`, `AI_VISITOR_REPORT_TRIES`, `VISITOR_REPORTS_DISK` | **No.** Unchanged and still read. |
+| `AI_PROVIDER`, `ANTHROPIC_API_KEY` | **No.** The customer-facing integration is separate and untouched. |
+
+**No migration runs, and nothing regenerates.** Old reports keep their text,
+their `openai` attribution and their files. The cutover changes what the *next*
+draft calls, nothing else.
 
 Then, on the server and only on the server:
 
@@ -358,8 +416,8 @@ Three numbers have to stay in this order:
 
 | Setting | Default | Why |
 |---|---|---|
-| `OPENAI_TIMEOUT` | 120s | How long the provider gets to answer. |
-| `DraftVisitorReportJob::timeout()` | 180s | Derived as the above + 60. The worker must not kill a request that is still in flight. |
+| `CLOUDFLARE_AI_TIMEOUT` | 120s | How long the provider gets to answer. |
+| `DraftVisitorReportJob::timeout()` | 180s | Derived as the above + 60, from **whichever provider is configured** for visitor reports. The worker must not kill a request that is still in flight. |
 | `DB_QUEUE_RETRY_AFTER` | **300s** | The queue must not hand a *running* job to a second worker. |
 
 The framework's default `retry_after` is **90 seconds**, which is below the job
@@ -370,7 +428,7 @@ drafting row is still `pending` while the call is in flight, so the service's
 idempotency guard does not catch this: it refuses a *settled* version, not a
 concurrent one. **Set `DB_QUEUE_RETRY_AFTER=300`.**
 
-If you raise `OPENAI_TIMEOUT`, raise the other two with it.
+If you raise `CLOUDFLARE_AI_TIMEOUT`, raise the other two with it.
 
 Also keep `--max-time` above the job timeout where you can. At `--max-time=240`
 a draft starting at second 200 is cut off at 240 and retried on the next cron
@@ -394,6 +452,38 @@ the lead says which of three different problems it is. **Operations → Visitors
 A fourth state is worth naming because it looks like a fault and is not: a lead
 assessed before this feature existed shows **no report at all** and offers
 *Generate report*. Nothing historical is drafted by deploying.
+
+### Retrying an assessment whose OpenAI draft failed
+
+This is the case the cutover exists for: a real lead whose draft failed because
+the OpenAI quota was exhausted. Nothing about it needs the visitor again.
+
+Finish section 2a first (`visitor-reports:status` showing `cloudflare` and both
+credentials `true`, and the worker restarted). Then:
+
+1. **Operations → Visitors & leads.** Find the lead. The list shows the company
+   name and when the assessment was submitted.
+2. **Open it**, and scroll to **Health check report**. It reads **Draft failed**
+   with the old reason — an HTTP 429 and an exhausted quota.
+3. Press **Retry**. The button is there whenever the newest version has failed
+   or been rejected. It needs the `ai.analysis.generate` permission.
+4. The panel changes to **Drafting**. One cron interval later (section 6) it
+   should read **Awaiting approval**. If it stays at *Drafting* for more than two
+   intervals, it is the `--queue` list — see the table above.
+5. **Review the draft.** Read it against the answers on the same screen. The
+   failed attempt is still listed beneath it, with its original reason and its
+   `openai` attribution: the history is kept, not overwritten.
+6. **Approve it as a different user.** The person who pressed *Retry* cannot
+   approve their own request — not even a Super Admin. Sign in as a second
+   authorized user, open the same lead, and press **Approve**. A remark is
+   optional and is never sent to a provider.
+7. **Download both files.** *Download PDF* and *Download PowerPoint* appear only
+   after approval, and only for a user holding `reports.view`. Both are rendered
+   from the same approved version, so they agree; the new ones say
+   *Written by: cloudflare @cf/google/gemma-4-26b-a4b-it*.
+
+Every answer, every department total and the overall score are the ones the
+visitor gave. Only the narrative is new.
 
 ## 7. Scheduler
 
@@ -605,6 +695,42 @@ back, restore the database from the pre-deploy backup rather than running
 
 Take a database backup **immediately before every deploy** that carries a
 migration.
+
+### Rolling back the Cloudflare cutover specifically
+
+The cutover (ADR-025) added **no migration**, so there is nothing to undo in the
+database and nothing to restore. Assessments, report versions, approvals and
+approved artifacts are untouched by rolling either direction.
+
+To go back to the previous release:
+
+```bash
+php artisan down
+git checkout <tag before the cutover>
+composer install --no-dev --optimize-autoloader
+# Put the OpenAI lines back in .env:
+#   AI_VISITOR_REPORT_PROVIDER=openai
+#   OPENAI_API_KEY=<a key with quota>
+#   OPENAI_MODEL=gpt-6.3-astra
+php artisan config:cache
+php artisan queue:restart
+php artisan up
+```
+
+Two things to know before you do:
+
+- **The old code cannot read the new settings.** It has no `cloudflare` driver,
+  so `AI_VISITOR_REPORT_PROVIDER=cloudflare` resolves to an unknown provider and
+  every draft fails. The `.env` lines must go back with the code.
+- **Reports drafted by Cloudflare stay exactly as they are** — text, `cloudflare`
+  attribution, approvals and both files. They were approved by a person and are
+  still downloadable on the old release. Rolling back changes what the *next*
+  draft calls, nothing already written.
+
+If you only want to **stop** visitor drafting without rolling back the code, set
+`AI_VISITOR_REPORT_PROVIDER=null`, `config:cache` and `queue:restart`. New
+submissions then settle as *Draft failed* with a readable reason; the public
+form, the leads screens and every existing download keep working.
 
 ## 12. Smoke test
 

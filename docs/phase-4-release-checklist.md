@@ -11,7 +11,37 @@ VERIFIED with what the symptom would have been.
 
 ## VERIFIED
 
+### The Cloudflare Workers AI configuration (ADR-025)
+
+`@cf/google/gemma-4-26b-a4b-it` was checked against Cloudflare's own catalogue
+page and the two machine-readable schemas that page links, not against memory,
+a third-party list, or the general JSON Mode guide — which disagrees with the
+model's own schema in two places that would each have produced a broken
+integration.
+
+| Claim | Source | Result |
+|---|---|---|
+| The model exists and is current | `developers.cloudflare.com/workers-ai/models/gemma-4-26b-a4b-it/` | Present; Text Generation, Cloudflare-hosted, 256,000-token context |
+| It is available on Workers Free | `/workers-ai/platform/pricing/` | **Not** on the "requires a paid billing method" list |
+| It accepts a JSON schema | that model's own `sync-input.json` | `response_format` → `{type:"json_schema", json_schema:{name*, schema, strict}}` |
+| Where the answer is | that model's own `sync-output.json` | `result.choices[0].message.content` — **not** `result.response` |
+| What usage it reports | same | `prompt_tokens`, `completion_tokens`, `total_tokens`. No Neuron figure. |
+| Endpoint and auth | `/workers-ai/get-started/rest-api/` | `POST /client/v4/accounts/{id}/ai/run/{model}`, `Authorization: Bearer`; token needs Workers AI **Read** and **Edit** |
+| Error codes | `/workers-ai/platform/errors/` | 18 codes classified; 3036 and 3040 are **both HTTP 429** and mean opposite things for a retry |
+| Rate limit | `/workers-ai/platform/limits/` | Text generation default **300 rpm**; this model takes the default |
+| Free allocation | `/workers-ai/platform/pricing/` | 10,000 Neurons/day, resets 00:00 UTC. **No report-per-day figure is derived from it.** |
+
+**Being documented is not the same as being callable.** Only a real request
+settles whether this account and token can reach this model. That request is
+PENDING, below.
+
 ### The OpenAI configuration
+
+> **Superseded for visitor reports by ADR-025.** Visitor report drafting no
+> longer uses OpenAI, and `AI_VISITOR_REPORT_PROVIDER=openai` is refused by
+> name. This section remains an accurate record of what was verified for the
+> Phase 4 release, and still applies to the **customer-facing** integration,
+> which may use `AI_PROVIDER=openai`.
 
 `gpt-6.3-astra` was checked against OpenAI's own model catalogue, not against
 memory or a third-party list.
@@ -90,7 +120,7 @@ instructions tell it to read ratings against each other, naming the
 budgeting-versus-costing contrast as the worked example. The signal a
 consultant needs is demonstrably in front of the model.
 
-**The sample narrative came from a test double, not from OpenAI.** The report
+**The sample narrative came from a test double, not from a provider.** The report
 says so itself, on its last page: *Written by: test-double test-double-v1*.
 Judging whether the model actually finds the costing weakness, ties the
 inventory recommendation to the ratings, and gives a practical first action
@@ -117,7 +147,8 @@ the same report. `fulfil()` does not catch this: it refuses a *settled*
 version, not a concurrent one. The job now derives its timeout from the HTTP
 timeout (180s) and `DB_QUEUE_RETRY_AFTER` defaults to 300.
 
-The required order is now asserted by a test: `OPENAI_TIMEOUT` < job timeout <
+The required order is now asserted by a test: the configured provider's timeout
+(`CLOUDFLARE_AI_TIMEOUT`) < job timeout <
 `retry_after`.
 
 `.env.example` also had `AI_VISITOR_REPORT_QUEUE=` blank. An empty value in
@@ -210,24 +241,32 @@ test-double-v1*.
 
 ## PENDING
 
-**One live OpenAI generation through the database queue.** No authorized test
-key is available in this environment, and a fake response was not substituted.
-Everything up to and including the provider call is verified; the call itself
-is not.
+**One live Cloudflare Workers AI generation through the database queue.** No
+authorized Cloudflare test token is available in this environment, and a fake
+response was not substituted. Everything up to and including the provider call
+is verified against this model's own published schemas; the call itself is not.
 
-To run it on the live host, with a key already in `.env` as `OPENAI_API_KEY`
-(never pasted into a chat, never echoed):
+> Superseded, ADR-025: visitor report drafting moved from OpenAI to Cloudflare
+> Workers AI. The OpenAI live check below this line is no longer the one to run.
+> It is kept because the customer-facing integration may still use OpenAI.
+
+To run it on the live host, with the two values already in `.env` as
+`CLOUDFLARE_AI_ACCOUNT_ID` and `CLOUDFLARE_AI_API_TOKEN` (never pasted into a
+chat, never echoed):
 
 ```bash
-# 1. Point visitor reports at OpenAI and confirm the key is present.
+# 1. Confirm what is configured. Prints presence, never a value, and calls
+#    nothing.
 php artisan config:clear
-php -r 'require "vendor/autoload.php"; $a=require "bootstrap/app.php";
-  $a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-  echo "provider: ".config("ai.visitor_reports.provider")."\n";
-  echo "model:    ".config("ai.openai.model")."\n";
-  echo "key:      ".(config("ai.openai.api_key") ? "present" : "MISSING")."\n";'
+php artisan visitor-reports:status
+#    Expect: provider cloudflare / model @cf/google/gemma-4-26b-a4b-it /
+#            queue ai / both credentials present = true /
+#            resolved transport: cloudflare
 
 # 2. Submit one health check through the public form in a signed-out browser.
+#    Use FICTIONAL contact details. Answer Finance Q1 (annual budget) 5 and
+#    Finance Q3 (product-wise costing) 1, and everything else 3 — the narrative
+#    should then say something specific about costing.
 
 # 3. Drain the queue once, in the foreground, and watch it.
 php artisan queue:work --queue=ai,default --once -vv
@@ -239,8 +278,15 @@ php artisan tinker --execute='
      ." tokens=".$v->tokens_used." ".($v->failure_reason ?? "")."\n";'
 ```
 
-`awaiting_approval` with a real model identifier and a non-zero token count is
-a pass. `failed` prints the reason on the row and on the lead screen.
+`awaiting_approval` with `cloudflare`, the model identifier and a non-zero token
+count is a pass. `failed` prints the reason on the row and on the lead screen;
+the troubleshooting table in `docs/README.md` maps each documented Cloudflare
+error code to what to do about it.
+
+Then read the draft and answer one question that no automated test can:
+**does it actually identify the weak costing answer**, rather than saying
+something generic about finance? Approve it as a second user and open both
+files.
 
 Until that runs, treat the narrative quality clauses of the review as unproven:
 the exports, figures, permissions and queueing are verified, the model's

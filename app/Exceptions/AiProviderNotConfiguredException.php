@@ -35,6 +35,27 @@ class AiProviderNotConfiguredException extends RuntimeException
         ));
     }
 
+    /**
+     * The deployment still names the provider visitor reports moved off.
+     *
+     * ADR-025 moved visitor report drafting from OpenAI to Cloudflare Workers
+     * AI. An old .env may still carry AI_VISITOR_REPORT_PROVIDER=openai, and
+     * neither obeying it nor silently ignoring it is right: the first keeps
+     * calling a provider whose quota is exhausted, the second hands an
+     * operator reports from a model they did not choose. So this says exactly
+     * which line to change and what to change it to.
+     */
+    public static function retiredVisitorReportProvider(): self
+    {
+        return new self(
+            'AI_VISITOR_REPORT_PROVIDER=openai is no longer supported: visitor report drafting moved '
+            .'to Cloudflare Workers AI (ADR-025). Set AI_VISITOR_REPORT_PROVIDER=cloudflare and supply '
+            .'CLOUDFLARE_AI_ACCOUNT_ID and CLOUDFLARE_AI_API_TOKEN, then run `php artisan config:cache` '
+            .'and restart the queue worker. Set it to null to turn visitor report drafting off instead. '
+            .'Assessments, scores, existing report versions and approved downloads are unaffected either way.'
+        );
+    }
+
     public static function unknownProvider(string $provider): self
     {
         return new self(sprintf(

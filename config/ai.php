@@ -110,6 +110,66 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Cloudflare Workers AI transport (ADR-025)
+    |--------------------------------------------------------------------------
+    |
+    | Verified against Cloudflare's own documentation rather than recalled.
+    | Every field CloudflareWorkersAiProvider sends was read from the model's
+    | published schema at
+    | developers.cloudflare.com/workers-ai/models/gemma-4-26b-a4b-it/ - its
+    | `sync-input.json` and `sync-output.json` - not from the generic JSON Mode
+    | page, whose example has a DIFFERENT shape. See that class's docblock.
+    |
+    | Credentials come from the environment and are never committed. An absent
+    | token is not an error at boot - it is an error at the moment a draft is
+    | attempted, which is where it can be recorded against the draft that
+    | failed and shown to an operator with a Retry button beside it.
+    |
+    */
+
+    'cloudflare' => [
+
+        // Both are required to call anything. The account id is not a secret
+        // (it appears in the URL); the token is.
+        'account_id' => env('CLOUDFLARE_AI_ACCOUNT_ID'),
+        'api_token' => env('CLOUDFLARE_AI_API_TOKEN'),
+
+        'base_url' => env('CLOUDFLARE_AI_BASE_URL', 'https://api.cloudflare.com/client/v4'),
+
+        // The default model. Pinned in the environment rather than as a
+        // constant: the right answer changes faster than this file does, and
+        // an operator must be able to move off a deprecated model without a
+        // code deploy.
+        'model' => env('CLOUDFLARE_AI_MODEL', '@cf/google/gemma-4-26b-a4b-it'),
+
+        // Seconds. A web request never waits on this - drafting runs in a job -
+        // but an unbounded wait would still hold a worker forever.
+        'timeout' => (int) env('CLOUDFLARE_AI_TIMEOUT', 120),
+
+        // Upper bound on generated tokens. The model's context window is
+        // 256,000 tokens, so this is a cost and run-time ceiling rather than a
+        // model limit; a truncated answer fails schema validation, which is the
+        // signal that it is set too low.
+        'max_output_tokens' => (int) env('CLOUDFLARE_AI_MAX_OUTPUT_TOKENS', 8192),
+
+        // Structured output. The model's schema accepts
+        // response_format.type = json_schema with a nested json_schema object,
+        // and `strict` is an optional boolean within it. This is a switch
+        // rather than an assumption: Cloudflare documents that a model may
+        // fail to satisfy a schema and answer "JSON Mode couldn't be met", so
+        // an operator can fall back to json_object - and VisitorReportValidator
+        // still refuses anything that does not conform either way.
+        'strict_schema' => (bool) env('CLOUDFLARE_AI_STRICT_SCHEMA', true),
+
+        // Sent as response_format.type when strict schema output is turned
+        // off. 'json_object' asks for valid JSON without pinning the shape;
+        // 'text' asks for nothing at all. The validator is authoritative in
+        // every case.
+        'fallback_response_format' => env('CLOUDFLARE_AI_FALLBACK_FORMAT', 'json_object'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Visitor health-check reports (ADR-023)
     |--------------------------------------------------------------------------
     |
@@ -117,7 +177,7 @@ return [
     | AiProvider from 'provider' above and must keep working exactly as it did;
     | the visitor module is a different instrument with a different prompt and
     | a different approval trail, and tying the two to one setting would mean
-    | configuring OpenAI for visitor reports silently moved every customer
+    | configuring Cloudflare for visitor reports silently moved every customer
     | form draft onto it as well.
     |
     | Both are resolved through the same factory, so neither can reach a driver
@@ -127,15 +187,22 @@ return [
 
     'visitor_reports' => [
 
-        'provider' => env('AI_VISITOR_REPORT_PROVIDER', 'openai'),
+        // Cloudflare Workers AI since ADR-025. 'openai' is NO LONGER ACCEPTED
+        // here: an old deployment that still sets it gets a configuration
+        // error naming the replacement, rather than a silent fall back onto a
+        // paid provider whose quota is exhausted. See
+        // AppServiceProvider::makeVisitorReportProvider().
+        'provider' => env('AI_VISITOR_REPORT_PROVIDER', 'cloudflare'),
 
         // Which queue a draft is dispatched to. Drafting is a slow external
         // call and never blocks the public form (CLAUDE.md rule 11).
         'queue' => env('AI_VISITOR_REPORT_QUEUE', env('AI_QUEUE', 'default')),
 
-        // How many times the worker may attempt one draft. A transport failure
-        // is worth repeating; a schema failure is not, and the job does not
-        // throw on one, so these attempts only ever cover the former.
+        // How many times the worker may attempt one draft. A TRANSIENT
+        // transport failure is worth repeating. A schema failure, a refusal,
+        // an unconfigured provider, a model that does not exist and an
+        // exhausted daily allowance are not: the service settles those without
+        // throwing, so these attempts never cover them.
         'tries' => (int) env('AI_VISITOR_REPORT_TRIES', 3),
 
         // Seconds between attempts, escalating.

@@ -444,35 +444,104 @@ from the figures the application computed and snapshotted onto the version
 before the provider was called. The PDF and the PowerPoint read that same
 snapshot, which is why they agree.
 
-**Configuration.** Two variables, both server-side:
+**Configuration.** All server-side:
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `OPENAI_API_KEY` | *(none)* | Required. Without it a draft settles as **Draft failed** with a readable reason, and the answers and scores are untouched. |
-| `OPENAI_MODEL` | `gpt-6.3-astra` | The model to ask. See the note below before changing it. |
-| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Override for a proxy or a compatible endpoint. |
-| `OPENAI_MAX_OUTPUT_TOKENS` | `8192` | Upper bound on one response. |
-| `OPENAI_STORE_RESPONSES` | `false` | The Responses API retains responses for 30 days by default. This application says no. |
-| `OPENAI_STRICT_SCHEMA` | `true` | Send the schema as a strict JSON schema. |
-| `AI_VISITOR_REPORT_PROVIDER` | `openai` | Which provider drafts visitor reports. Independent of `AI_PROVIDER`, which the customer-facing integration uses. |
+| `AI_VISITOR_REPORT_PROVIDER` | `cloudflare` | Which provider drafts visitor reports. Independent of `AI_PROVIDER`, which the customer-facing integration uses. **`openai` is refused** — see below. |
+| `CLOUDFLARE_AI_ACCOUNT_ID` | *(none)* | Required. Without it a draft settles as **Draft failed** naming this variable, and the answers and scores are untouched. |
+| `CLOUDFLARE_AI_API_TOKEN` | *(none)* | Required. Needs the **Workers AI / Read** and **Workers AI / Edit** permissions. |
+| `CLOUDFLARE_AI_MODEL` | `@cf/google/gemma-4-26b-a4b-it` | The model to ask. See the note below before changing it. |
+| `CLOUDFLARE_AI_BASE_URL` | `https://api.cloudflare.com/client/v4` | Override for a proxy or a compatible endpoint. |
+| `CLOUDFLARE_AI_MAX_OUTPUT_TOKENS` | `8192` | Upper bound on one response. |
+| `CLOUDFLARE_AI_TIMEOUT` | `120` | Seconds the provider may take. The worker's own timeout is derived from this, plus 60. |
+| `CLOUDFLARE_AI_STRICT_SCHEMA` | `true` | Send the output shape as a strict JSON schema. Turn it off to fall back to `json_object`; the validator stays authoritative either way. |
 | `AI_VISITOR_REPORT_QUEUE` | `AI_QUEUE`, else the default queue | Which queue the drafting job goes on. |
-| `AI_VISITOR_REPORT_TRIES` | `3` | Attempts before a transport failure is settled as failed. |
+| `AI_VISITOR_REPORT_TRIES` | `3` | Attempts before a **transient** transport failure is settled as failed. Permanent failures are settled at once and spend no attempts. |
 | `VISITOR_REPORTS_DISK` | `REPORTS_DISK`, else `local` | Where the generated files are stored. Must be a **private** disk. |
 
-**About the model.** `gpt-6.3-astra` was checked against OpenAI's own model
-catalogue: it is the current flagship, its page lists `v1/responses` as
-supported and `structured_outputs` among its features, and the structured-output
-guide names it as the model to start new projects with. It is also the most
-expensive of the family — $8 per million input tokens and $40 per million
-output. One report sends roughly 2,500 tokens and is capped at 8,192 out, so
-about **$0.35 a report at worst**, usually much less.
+The customer-facing integration keeps its own settings (`AI_PROVIDER`,
+`OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and the rest). **The visitor workflow
+needs none of them** and works with no `OPENAI_API_KEY` present at all.
 
-`gpt-6.2-sol` supports the same endpoint and the same structured output at $2
-and $10 per million — roughly a quarter of the cost. For a seven-department
-narrative written against figures the application has already computed, it is
-very likely enough. Try a handful of reports on each and compare them before
-settling; the model is one environment variable and every draft records which
-one wrote it.
+### Getting the two Cloudflare values
+
+**Account ID** — Cloudflare dashboard → **Workers & Pages** → **Overview**. It
+is in the **Account details** panel on the right, labelled *Account ID*, with a
+copy button. It also appears in the dashboard URL after `/dashboard/`.
+
+**API token** — dashboard → your profile menu (top right) → **My Profile** →
+**API Tokens** → **Create Token** → scroll to **Custom token** → **Get started**:
+
+1. **Token name:** something you will recognise, e.g. `bmp-visitor-reports`.
+2. **Permissions:** add **two** rows, both needed —
+   - `Account` · `Workers AI` · **Read**
+   - `Account` · `Workers AI` · **Edit**
+3. **Account Resources:** `Include` · the one account these reports belong to.
+4. **Client IP Address Filtering / TTL:** optional; leave blank unless you have
+   a fixed egress IP for the host.
+5. **Continue to summary** → **Create Token**, then copy the token **once** —
+   Cloudflare does not show it again.
+
+Paste it into `.env` as `CLOUDFLARE_AI_API_TOKEN`. Never paste it into a chat,
+a ticket or a commit.
+
+### Checking what is configured, safely
+
+```bash
+php artisan visitor-reports:status
+```
+
+Prints the provider, model, queue, attempts, disk and whether each credential is
+**present** — a true/false, never a value, never a prefix, never a length. It
+makes **no API call**, spends no allowance and writes nothing, so it is safe to
+run on production and safe to paste into a ticket.
+
+### What it costs, and the free allocation
+
+Workers AI is included in both the Free and Paid Workers plans. Cloudflare's
+published free allocation is **10,000 Neurons per day**, resetting at **00:00
+UTC**; above that, the Workers Paid plan bills at $0.011 per 1,000 Neurons.
+`@cf/google/gemma-4-26b-a4b-it` is priced at **$0.10 per million input tokens
+and $0.30 per million output**.
+
+**This repository does not claim how many reports a day that is.** Cloudflare
+bills in Neurons and does not report Neurons on an inference response, so
+nothing here converts one to the other, and `tokens_used` on a version is the
+token count the response actually returned. Watch the real figure in the
+dashboard's Workers AI usage panel.
+
+If the allowance runs out, a draft settles as **Draft failed** reading *"this
+account's daily free Workers AI allocation is used up; it resets at 00:00
+UTC"*, and nothing is retried until an operator presses **Retry**. The answers
+and the scores are untouched.
+
+**About the model.** `@cf/google/gemma-4-26b-a4b-it` was checked against
+Cloudflare's own catalogue page for it, and against the two machine-readable
+schemas that page links. Its task is text generation, its context window is
+256,000 tokens, and its published input schema accepts
+`response_format: {type: "json_schema", …}` — which is what a structured report
+needs. It is **not** on the pricing page's list of models that require a paid
+billing method, so it is callable on Workers Free.
+
+Two details came from that schema rather than from the general JSON Mode
+documentation, which disagrees with it, and both matter if you change the model:
+
+- `response_format.json_schema` is **nested**, with `name` required inside it.
+  The feature page shows a flat example. The adapter sends the nested form.
+- the answer is at `result.choices[0].message.content`, not `result.response`,
+  which is what the REST quick start shows. The adapter reads **both**, so an
+  older catalogue model still works.
+
+The JSON Mode page also lists six "supported models" and does not name this
+one; its own published schema does accept the parameter. Cloudflare separately
+documents that a model may fail to satisfy a requested schema and answer *"JSON
+Mode couldn't be met"* — if that happens, set `CLOUDFLARE_AI_STRICT_SCHEMA=false`
+to fall back to `json_object`. `VisitorReportValidator` refuses non-conforming
+output either way, so the worst case is a failed draft, never a wrong report.
+
+Rate limit: Cloudflare's documented default for text generation is **300
+requests per minute**, and this model takes that default.
 
 **Being documented is not the same as being callable.** Whether a particular
 API project can call a given model depends on its usage tier and billing, and
@@ -512,31 +581,42 @@ deterministic ZIP writer that deflates through `gzdeflate` where zlib is
 present and stores the entry where it is not. `ext-zip` and `ext-gd` are not
 required.
 
-### Smoke-testing a real OpenAI call
+### Smoke-testing a real Cloudflare call
 
-**No live call has been made from this repository.** Every automated test binds
-a provider double, and the test suite would fail rather than reach the network.
-The transport is verified against the published OpenAPI specification — the
-endpoint, the auth header, the `text.format` nesting, how `output[]` is walked,
-how a refusal and an incomplete response are reported, and that the key never
-reaches an exception message — but a specification is not a server, so run this
-once on a machine that has a key.
+**No live call has been made from this repository.** Every automated test fakes
+the HTTP client, and `Http::preventStrayRequests()` means a test that forgot to
+would fail rather than reach the network. The transport is verified against this
+model's own published input and output schemas — the endpoint, the bearer
+header, the nested `json_schema` form, how `result.choices[0].message.content`
+and the legacy `result.response` are both read, how a refusal is reported, how
+every documented error code is classified, and that neither the token nor the
+account id nor the URL ever reaches an exception message — but a schema is not a
+server, so run this once on a machine that has a token.
 
-Do this on a scratch database. **Never paste a key into a chat, a ticket or a
+Do this on a scratch database. **Never paste a token into a chat, a ticket or a
 commit** — put it in `.env`, which is not in version control.
 
 ```bash
-# 1. In .env, on the machine that holds the key:
-#      AI_VISITOR_REPORT_PROVIDER=openai
-#      OPENAI_API_KEY=<the key>
-#      OPENAI_MODEL=<the model you intend to use in production>
+# 1. In .env, on the machine that holds the token:
+#      AI_VISITOR_REPORT_PROVIDER=cloudflare
+#      CLOUDFLARE_AI_ACCOUNT_ID=<the account id>
+#      CLOUDFLARE_AI_API_TOKEN=<the token>
+#      CLOUDFLARE_AI_MODEL=@cf/google/gemma-4-26b-a4b-it
+#      AI_VISITOR_REPORT_QUEUE=ai
 #      QUEUE_CONNECTION=database
 php artisan config:clear
 
-# 2. A scratch database, so nothing real is touched.
+# 2. Confirm what is configured, without calling anything.
+php artisan visitor-reports:status
+#    Expect: provider cloudflare, the model you set, queue ai,
+#            both credentials present = true, resolved transport cloudflare.
+
+# 3. A scratch database, so nothing real is touched.
+#    CHECK THE TARGET FIRST — this is destructive:
+php artisan tinker --execute="echo config('database.connections.'.config('database.default').'.database');"
 php artisan migrate:fresh --seed
 
-# 3. A worker in one terminal.
+# 4. A worker in one terminal.
 php artisan queue:work --queue=ai,default -v
 ```
 
@@ -544,7 +624,7 @@ Then, in a browser:
 
 1. Open `/health-check`, fill the four contact fields with **fictional**
    details, answer all 35 questions and submit. You should see only the
-   confirmation.
+   confirmation — no score, no band, no download.
 2. Watch the worker. `DraftVisitorReportJob` should run and finish without an
    exception.
 3. Open the lead under **Operations → Visitors & leads**. The panel should read
@@ -553,18 +633,22 @@ Then, in a browser:
    costing poorly should get a costing recommendation, and each finding should
    cite question numbers that belong to that department.
 4. Check `visitor_report_versions` for `provider`, `model_identifier` and
-   `tokens_used`. A non-null `tokens_used` is the proof that a real response
-   came back.
-5. Approve it as a second user and download both files.
+   `tokens_used`. `provider` should read `cloudflare`, and a non-null
+   `tokens_used` is the proof that a real response came back.
+5. Approve it as a **second** user and download both files.
 
 **If it fails**, the panel shows the reason and nothing is lost:
 
 | What you see | What it means |
 | --- | --- |
-| `[OPENAI_API_KEY] is not set` | The key did not reach the running process. `config:clear`, and check the worker was restarted after the `.env` change — a worker holds the old configuration. |
-| `HTTP 401 (invalid_request_error, invalid_api_key)` | The key is wrong or revoked. The key itself is never written to the message or the log. |
-| `HTTP 404` naming the model | `OPENAI_MODEL` is not a model this account can call. |
-| A validation failure listing violations | The response came back but did not conform — a citation outside the department, a missing department, or an invented figure. The raw output is kept on the version so you can read what arrived. |
+| `AI_VISITOR_REPORT_PROVIDER=openai is no longer supported` | The deployment still names the retired provider. Change that one line to `cloudflare`, `config:cache`, restart the worker. |
+| `[CLOUDFLARE_AI_ACCOUNT_ID] is not set` / `[CLOUDFLARE_AI_API_TOKEN] is not set` | The value did not reach the running process. `config:clear`, and check the worker was restarted after the `.env` change — a worker holds the old configuration. |
+| `the API token was rejected; it must be valid and carry the Workers AI Read and Edit permissions` | HTTP 401/403 from the gateway. Usually a token with only **Read**. Recreate it with both permissions. The token itself never reaches the message or the log. |
+| `the configured model requires a Workers Paid plan` | Code 5035. Pick a model that does not, or enable Workers Paid deliberately. Nothing is billed by this failure. |
+| `the configured model does not exist, or does not serve this task` / `the configured model name is not valid` | Codes 5007 / 3042. Check `CLOUDFLARE_AI_MODEL` against the catalogue — the `@cf/...` prefix and every slash matter. |
+| `this account's daily free Workers AI allocation is used up; it resets at 00:00 UTC` | Code 3036. Nothing is retried; press **Retry** after the reset or move to Workers Paid. |
+| `the provider is temporarily out of capacity` | Code 3040. This one **is** retried automatically, up to `AI_VISITOR_REPORT_TRIES`. |
+| A validation failure listing violations | The response came back but did not conform — a citation outside the department, a missing department, or an invented figure. The raw output is kept on the version so you can read what arrived. If it recurs, try `CLOUDFLARE_AI_STRICT_SCHEMA=false`. |
 
 Press **Retry** on the lead once the cause is fixed. Each attempt is a new
 version, so what failed stays on the record.

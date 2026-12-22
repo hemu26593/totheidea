@@ -76,10 +76,33 @@ class DraftVisitorReportJob implements ShouldQueue
      * must in turn exceed this. With the defaults that means 120 < 180 <
      * DB_QUEUE_RETRY_AFTER, which is why the runbook asks for 300 rather than
      * the framework's 90.
+     *
+     * IT FOLLOWS WHICHEVER PROVIDER VISITOR REPORTS ACTUALLY USE. This read
+     * was `ai.openai.timeout` while OpenAI was the only one; after ADR-025 a
+     * hard-coded provider name here would have left the worker's ceiling
+     * pinned to a transport that is no longer called - raise
+     * CLOUDFLARE_AI_TIMEOUT and the worker would still have killed the job at
+     * 180 seconds with the request in flight, which is the double-call this
+     * method exists to prevent. The key is composed from the configured
+     * provider so the two can never drift apart, and config() reads the cached
+     * array, so `config:cache` is unaffected.
      */
     public function timeout(): int
     {
-        return max(60, (int) config('ai.openai.timeout', 120) + 60);
+        return max(60, $this->providerTimeout() + 60);
+    }
+
+    /**
+     * The HTTP timeout of the provider this draft will be sent to.
+     *
+     * Falls back to 120 for a driver that declares none - 'null' among them,
+     * which never makes a request at all.
+     */
+    private function providerTimeout(): int
+    {
+        $provider = (string) config('ai.visitor_reports.provider', 'null');
+
+        return (int) config('ai.'.$provider.'.timeout', 120);
     }
 
     /**

@@ -6,7 +6,9 @@ namespace Tests\Feature\Ai;
 
 use App\Domain\Ai\AiRequest;
 use App\Domain\Ai\Contracts\AiProvider;
+use App\Domain\Ai\Providers\CloudflareWorkersAiProvider;
 use App\Domain\Ai\Providers\OpenAiResponsesProvider;
+use App\Domain\Ai\Providers\RetiredAiProvider;
 use App\Domain\Visitors\Reporting\VisitorReportPrompt;
 use App\Domain\Visitors\Reporting\VisitorReportService;
 use App\Exceptions\AiGenerationFailedException;
@@ -297,19 +299,44 @@ class OpenAiResponsesProviderTest extends TestCase
     #[Test]
     public function the_customer_facing_provider_is_resolved_independently(): void
     {
-        // Two configuration keys, two bindings. Pointing visitor reports at
-        // OpenAI must not move the customer form drafting with it.
+        // Two configuration keys, two bindings. Setting one must not move the
+        // other.
+        //
+        // This test read the other way round until ADR-025: visitor reports on
+        // 'openai' and customers on 'null'. Visitor reports no longer accept
+        // 'openai' - they moved to Cloudflare because that quota is gone - so
+        // the pair is reversed. The invariant is unchanged and still asserted;
+        // only which key holds which driver has moved.
         config([
-            'ai.provider' => 'null',
-            'ai.visitor_reports.provider' => 'openai',
+            'ai.provider' => 'openai',
+            'ai.visitor_reports.provider' => 'cloudflare',
         ]);
 
-        $customerFacing = app(AiProvider::class);
-        $this->assertSame('unconfigured', $customerFacing->name());
+        // The CUSTOMER pipeline still resolves this class, and this is the
+        // test that says so: OpenAI remains a supported driver for customer
+        // work after the visitor cutover.
+        $this->assertInstanceOf(OpenAiResponsesProvider::class, app(AiProvider::class));
 
         $visitorReports = app(VisitorReportService::class);
         $reflection = new \ReflectionProperty($visitorReports, 'provider');
 
-        $this->assertInstanceOf(OpenAiResponsesProvider::class, $reflection->getValue($visitorReports));
+        $this->assertInstanceOf(CloudflareWorkersAiProvider::class, $reflection->getValue($visitorReports));
+    }
+
+    #[Test]
+    public function visitor_reports_no_longer_accept_this_provider(): void
+    {
+        // The other half of the same rule. An old deployment still carrying
+        // AI_VISITOR_REPORT_PROVIDER=openai is refused by name rather than
+        // obeyed or silently rewritten (ADR-025).
+        config(['ai.provider' => 'openai', 'ai.visitor_reports.provider' => 'openai']);
+
+        $visitorReports = app(VisitorReportService::class);
+        $reflection = new \ReflectionProperty($visitorReports, 'provider');
+
+        $this->assertInstanceOf(RetiredAiProvider::class, $reflection->getValue($visitorReports));
+
+        // And the customer pipeline is untouched by that refusal.
+        $this->assertInstanceOf(OpenAiResponsesProvider::class, app(AiProvider::class));
     }
 }

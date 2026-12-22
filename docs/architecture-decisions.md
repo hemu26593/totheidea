@@ -1760,3 +1760,116 @@ way and both commented where they bite: `element.hidden = true` sets nothing on
 an `<svg>`, because `SVGElement` does not implement that IDL attribute; and
 Tailwind's preflight `svg { display: block }` outranks the browser's own
 `[hidden]` rule, so the attribute needs restoring in the scoped block.
+
+---
+
+## ADR-025: Visitor report drafting moves to Cloudflare Workers AI, and OpenAI is refused by name
+
+**Status:** Accepted
+**Date:** 2026-12-22
+
+### Context
+
+ADR-023 built visitor report drafting on OpenAI's Responses API behind the
+`AiProvider` seam, and deliberately gave it a *separate* configuration key from
+the customer pipeline so that the two could move independently. That
+independence is now being used for the first time: the OpenAI quota the visitor
+reports ran on is exhausted, and the business needs the reports regardless.
+
+Cloudflare Workers AI is the replacement. It has a free daily allocation, which
+matters for an instrument answered by strangers at an exhibition stand, and it
+is one authenticated JSON POST — the same shape the two existing adapters
+already are.
+
+Three things made this more than a find-and-replace.
+
+**The documentation disagrees with itself, and the generic page is the wrong
+one.** Workers AI's JSON Mode feature page shows `response_format.json_schema`
+as a *flat* object and lists six supported models, none of them the candidate.
+The candidate model's own published schema — `sync-input.json`, linked from its
+catalogue page — shows the OpenAI-compatible *nested* form, with `name`
+required inside `json_schema`. The same split appears on the way back: the REST
+quick start shows `result.response`, while this model's `sync-output.json` is a
+chat-completion envelope whose text is at `result.choices[0].message.content`.
+An implementation written from the feature page would have sent a payload the
+model rejects and then read an empty string out of whatever came back.
+
+**HTTP 429 means two opposite things.** Internal code `3036` is "you have used
+up your daily free allocation of 10,000 neurons" and will say so until 00:00
+UTC. Code `3040` is "capacity temporarily exceeded, please try again". Retrying
+the first is pointless and keeps calling an endpoint that has already refused;
+retrying the second is correct. Nothing above the adapter can tell them apart,
+because the HTTP status is identical.
+
+**There is already a failed draft in production.** A real assessment, with real
+answers and real scores, whose OpenAI attempt failed on quota. Whatever happened
+next could not ask that visitor to submit again, could not rewrite the record of
+what was actually attempted, and could not regenerate every historical report on
+deploy.
+
+### Decision
+
+**A third adapter, not a rewrite.** `CloudflareWorkersAiProvider` implements the
+same one-method `AiProvider` contract as the other two and is registered in the
+same driver table. Nothing above the seam changed: the prompt, the schema, the
+validator, the approval rules and both exporters are untouched, and the
+customer-facing integration keeps OpenAI as a supported driver.
+
+**Every wire detail comes from the model's own schema, and the class says so.**
+The four points above are documented at the lines that depend on them, with the
+generic-page shape named as the thing *not* to copy. Both response shapes are
+read, because `CLOUDFLARE_AI_MODEL` is configurable.
+
+**A failure now says whether it is worth repeating.**
+`AiGenerationFailedException` carries a `retryable` flag; the provider sets it
+from Cloudflare's own error-code table, and `VisitorReportService::fulfil()`
+rethrows a transient failure for the queue to retry while settling a permanent
+one immediately with the reason on the row. A spent daily allowance, a model
+that does not exist, a rejected token and a model the plan excludes are all
+permanent. An unrecognised 5xx is retried, because the cost of being wrong that
+way is two more attempts rather than a report that is never written.
+
+**`AI_VISITOR_REPORT_PROVIDER=openai` is refused, not obeyed and not
+rewritten.** Obeying it keeps calling a provider that cannot answer; silently
+redirecting it to Cloudflare hands an operator reports from a model they did not
+choose. So that value binds `RetiredAiProvider`, which refuses at the call with
+a message naming the line to change. It refuses *at the call* rather than at
+container resolution, because the drafting job's `failed()` hook resolves the
+same service to record why a draft failed — a binding that threw would leave
+every affected version stuck at `pending` with nothing in the UI to explain it,
+which is the precise failure this is meant to prevent.
+
+**The recorded provider is written after the call, from the provider that
+answered.** It already was; this ADR makes it a rule. A pending version claims no
+provider, and the job carries an id rather than a serialised model, so a job
+queued before the cutover is fulfilled by whatever the worker resolves when it
+runs, and the column cannot disagree with reality.
+
+**Tokens are recorded; Neurons are not.** Cloudflare bills in Neurons and does
+not report them on an inference response. Deriving one from a token count would
+put a fabricated number on a row that is read as fact, so `tokens_used` carries
+what the response actually returns and nothing claims a Neuron figure or a
+number of free reports per day.
+
+### Consequences
+
+The worker's timeout now derives from the *configured* visitor provider rather
+than from `ai.openai.timeout`. Left alone, raising `CLOUDFLARE_AI_TIMEOUT` would
+have been killed by a worker ceiling still pinned to a transport that is no
+longer called — which is the double-call the margin exists to prevent.
+
+Historical records stay historical. No migration touches
+`visitor_report_versions`, so a draft that really was written by
+`openai`/`gpt-6.3-astra` still says so, and an approved report keeps its text,
+its attribution and its downloadable files. Retrying a failed version creates a
+*new* version beside the old one rather than overwriting it.
+
+Cloudflare documents that a model may fail to satisfy a requested schema and
+answer "JSON Mode couldn't be met", so `CLOUDFLARE_AI_STRICT_SCHEMA` can be
+turned off to fall back to `json_object`. `VisitorReportValidator` stays
+authoritative either way: the worst case is a failed draft, never a wrong one.
+
+Rate limits and the free allocation are Cloudflare's, not ours: 300 requests per
+minute for text generation, and 10,000 Neurons per day on Workers Free, resetting
+at 00:00 UTC. An exhausted allowance is a readable failure on the row with a
+Retry button beside it, not a silent stall.
