@@ -59,6 +59,30 @@ class DraftVisitorReportJob implements ShouldQueue
     }
 
     /**
+     * How long this job may run, derived from the HTTP timeout it wraps.
+     *
+     * LARAVEL'S DEFAULT OF 60 SECONDS IS TOO SHORT HERE, and the failure it
+     * causes is not a timeout - it is a double charge. The provider is allowed
+     * `ai.openai.timeout` seconds to answer (120 by default). A flagship
+     * reasoning model writing a seven-department report regularly takes longer
+     * than 60. At 60 the worker would kill the job with the request in flight;
+     * at `retry_after` the queue would hand the same version to another worker,
+     * which would call the provider AGAIN for a report the first call may well
+     * have been about to return. The row is still `pending` throughout, so
+     * fulfil()'s guard does not catch that - it refuses a settled version, not
+     * a concurrent one.
+     *
+     * So this exceeds the HTTP timeout, and the connection's `retry_after`
+     * must in turn exceed this. With the defaults that means 120 < 180 <
+     * DB_QUEUE_RETRY_AFTER, which is why the runbook asks for 300 rather than
+     * the framework's 90.
+     */
+    public function timeout(): int
+    {
+        return max(60, (int) config('ai.openai.timeout', 120) + 60);
+    }
+
+    /**
      * @return array<int, int>
      */
     public function backoff(): array

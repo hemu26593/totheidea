@@ -183,10 +183,28 @@ class OpenAiResponsesProvider implements AiProvider
      * refused locally, which is where the refusal belongs anyway.
      *
      * Two things strict mode requires of every object: `additionalProperties`
-     * false, and every property named in `required`. Both are forced here. The
-     * length and count keywords are dropped because the strict subset is
-     * documented on a page rather than in the specification, so they are
-     * treated as unsupported rather than assumed to be fine.
+     * false, and every property named in `required`. Both are forced here.
+     *
+     * The length and count keywords are KEPT. They were dropped once, when the
+     * subset was documented only on a page this environment could not reach and
+     * guessing wrong would have been a 400 on every request. The page is now
+     * read: `minLength`, `maxLength`, `minItems` and `maxItems` are supported,
+     * so sending them makes the provider itself hold the answer to exactly
+     * seven departments and five stages, rather than leaving every count to the
+     * validator and a failed draft. `nullable` is still dropped: it is not in
+     * the subset, which expresses a nullable field as `type: ["x", "null"]`.
+     *
+     * ONE MODEL CLASS CANNOT TAKE THEM. A fine-tuned model rejects the string
+     * and array constraints and answers 400, so a schema bound for one would
+     * need them dropped again. Nothing here points at a fine-tuned model - they
+     * do not support the Responses API structured output this class sends - and
+     * this comment is the reason that matters if that ever changes.
+     *
+     * Unsupported in the subset and unused by this application: allOf, not,
+     * dependentRequired, dependentSchemas, if, then, else. The limits are
+     * 5,000 properties, 10 levels of nesting, 120,000 code points of names and
+     * enum values, and 1,000 enum values; the visitor report schema is four
+     * levels deep with two enums of seven and five.
      *
      * @param  array<string, mixed>  $schema
      * @return array<string, mixed>
@@ -196,7 +214,7 @@ class OpenAiResponsesProvider implements AiProvider
         $out = [];
 
         foreach ($schema as $key => $value) {
-            if (in_array($key, ['minItems', 'maxItems', 'minLength', 'maxLength', 'nullable'], true)) {
+            if ($key === 'nullable') {
                 continue;
             }
 

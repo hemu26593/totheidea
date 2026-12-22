@@ -449,7 +449,7 @@ snapshot, which is why they agree.
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `OPENAI_API_KEY` | *(none)* | Required. Without it a draft settles as **Draft failed** with a readable reason, and the answers and scores are untouched. |
-| `OPENAI_MODEL` | `gpt-6.3-astra` | The model to ask. |
+| `OPENAI_MODEL` | `gpt-6.3-astra` | The model to ask. See the note below before changing it. |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Override for a proxy or a compatible endpoint. |
 | `OPENAI_MAX_OUTPUT_TOKENS` | `8192` | Upper bound on one response. |
 | `OPENAI_STORE_RESPONSES` | `false` | The Responses API retains responses for 30 days by default. This application says no. |
@@ -458,6 +458,25 @@ snapshot, which is why they agree.
 | `AI_VISITOR_REPORT_QUEUE` | `AI_QUEUE`, else the default queue | Which queue the drafting job goes on. |
 | `AI_VISITOR_REPORT_TRIES` | `3` | Attempts before a transport failure is settled as failed. |
 | `VISITOR_REPORTS_DISK` | `REPORTS_DISK`, else `local` | Where the generated files are stored. Must be a **private** disk. |
+
+**About the model.** `gpt-6.3-astra` was checked against OpenAI's own model
+catalogue: it is the current flagship, its page lists `v1/responses` as
+supported and `structured_outputs` among its features, and the structured-output
+guide names it as the model to start new projects with. It is also the most
+expensive of the family — $8 per million input tokens and $40 per million
+output. One report sends roughly 2,500 tokens and is capped at 8,192 out, so
+about **$0.35 a report at worst**, usually much less.
+
+`gpt-6.2-sol` supports the same endpoint and the same structured output at $2
+and $10 per million — roughly a quarter of the cost. For a seven-department
+narrative written against figures the application has already computed, it is
+very likely enough. Try a handful of reports on each and compare them before
+settling; the model is one environment variable and every draft records which
+one wrote it.
+
+**Being documented is not the same as being callable.** Whether a particular
+API project can call a given model depends on its usage tier and billing, and
+only a real request settles it. The smoke test below is what settles it.
 
 **A queue worker must be running**, or drafts sit at *Drafting*:
 

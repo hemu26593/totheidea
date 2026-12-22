@@ -7,6 +7,7 @@ namespace Tests\Feature\Ai;
 use App\Domain\Ai\AiRequest;
 use App\Domain\Ai\Contracts\AiProvider;
 use App\Domain\Ai\Providers\OpenAiResponsesProvider;
+use App\Domain\Visitors\Reporting\VisitorReportPrompt;
 use App\Domain\Visitors\Reporting\VisitorReportService;
 use App\Exceptions\AiGenerationFailedException;
 use App\Exceptions\AiProviderNotConfiguredException;
@@ -136,15 +137,60 @@ class OpenAiResponsesProviderTest extends TestCase
             $this->assertTrue($format['strict']);
             $this->assertArrayNotHasKey('json_schema', $format);
 
-            // Strict mode accepts a narrow subset: every object closed, every
-            // property required, and no length keywords.
+            // Strict mode: every object closed, every property required.
             $schema = $format['schema'];
             $this->assertFalse($schema['additionalProperties']);
             $this->assertSame(['a'], $schema['required']);
-            $this->assertArrayNotHasKey('minLength', $schema['properties']['a']);
+
+            // The length and count keywords ARE in the documented subset, so
+            // they are sent rather than dropped: the provider then holds the
+            // count itself instead of leaving it to the validator and a failed
+            // draft. `nullable` is not in the subset and is dropped.
+            $this->assertSame(2, $schema['properties']['a']['minLength']);
 
             return true;
         });
+    }
+
+    #[Test]
+    public function the_projection_keeps_the_counts_that_make_the_report_whole(): void
+    {
+        // Seven departments and five stages are the shape of the report. If the
+        // projection strips minItems/maxItems the provider is free to return
+        // six, and the only thing that notices is a failed draft.
+        $projected = app(OpenAiResponsesProvider::class)->strictSchema(
+            app(VisitorReportPrompt::class)->schema()
+        );
+
+        $this->assertSame(7, $projected['properties']['departments']['minItems']);
+        $this->assertSame(7, $projected['properties']['departments']['maxItems']);
+        $this->assertSame(5, $projected['properties']['stages']['minItems']);
+        $this->assertSame(5, $projected['properties']['stages']['maxItems']);
+
+        // And every object in it is closed with every property required.
+        $closed = function (array $node) use (&$closed): void {
+            if (($node['type'] ?? null) === 'object') {
+                $this->assertFalse($node['additionalProperties']);
+                $this->assertSame(array_keys($node['properties']), $node['required']);
+
+                foreach ($node['properties'] as $child) {
+                    $closed($child);
+                }
+            }
+
+            if (($node['type'] ?? null) === 'array' && is_array($node['items'] ?? null)) {
+                $closed($node['items']);
+            }
+        };
+
+        $closed($projected);
+
+        // Nothing the subset refuses.
+        $flat = json_encode($projected, JSON_THROW_ON_ERROR);
+
+        foreach (['allOf', '"not"', 'dependentRequired', 'dependentSchemas', '"if"', 'nullable'] as $forbidden) {
+            $this->assertStringNotContainsString($forbidden, (string) $flat);
+        }
     }
 
     #[Test]

@@ -1617,11 +1617,10 @@ OpenAPI specification rather than recalled, and both would have been bugs. The
 only and does not appear in a raw HTTP response, so the text is walked out of
 `output[]`; and `store` defaults to **true**, retaining the response for at
 least thirty days, so the provider sends `store: false` unless configured
-otherwise. One thing could not be verified: strict mode's JSON-Schema subset is
-documented only on a guide page this environment cannot reach, so the
-projection in `OpenAiResponsesProvider::strictSchema()` is deliberately
-conservative — every object closed, every property required, length keywords
-dropped — and `strict` itself is configurable.
+otherwise. Strict mode's JSON-Schema subset could not be read when this was written, so
+the projection in `OpenAiResponsesProvider::strictSchema()` dropped the length
+and count keywords rather than guess. The guide has since been read (see the
+Phase 4 note below) and they are now sent.
 
 Version history is preserved rather than overwritten. Regenerating creates
 version *n+1* and leaves an approved version *n* approved and downloadable;
@@ -1634,3 +1633,35 @@ is no public link, no email attachment, and no score on the confirmation page.
 That is not an oversight to be fixed later without a decision — it is the
 boundary ADR-019 drew, and a lead-generation instrument that tells the lead its
 own answer has given away the consultation.
+
+### Phase 4 note: the strict subset, read rather than guessed
+
+`gpt-6.3-astra` was verified against OpenAI's own model catalogue: it is the
+current flagship, its page lists `v1/responses` as **Supported** and
+`structured_outputs` among its supported features, and the structured-output
+guide names it as the model to start new projects with. The request shape this
+code sends — `text: { format: { type: "json_schema", name, strict, schema } }` —
+is the shape that guide documents.
+
+The guide also settles what ADR-023 left open. The strict subset **does**
+support `minLength`, `maxLength`, `minItems` and `maxItems`; it requires
+`additionalProperties: false` and every property in `required` on every object;
+it refuses `allOf`, `not`, `dependentRequired`, `dependentSchemas`, `if`,
+`then` and `else`; and its limits are 5,000 properties, 10 levels of nesting,
+120,000 code points and 1,000 enum values.
+
+So `strictSchema()` now keeps the counts. That is not cosmetic: with them the
+provider itself holds the report to exactly seven departments and five stages,
+instead of returning six and leaving `VisitorReportValidator` to fail the draft
+after the tokens have been spent. `nullable` is still dropped — it is not in
+the subset, which spells a nullable field `type: ["x", "null"]`.
+
+One class of model still cannot take them: a **fine-tuned** model rejects the
+string and array constraints outright. Nothing here points at one, and they do
+not support this structured-output path anyway, but a schema bound for one
+would need the old projection back.
+
+What remains unverifiable from here is not the documentation but the account:
+whether a given API project can actually call `gpt-6.3-astra` depends on its
+usage tier and its billing, and no amount of reading settles it. That is one
+real request, and it is the owner's to make.

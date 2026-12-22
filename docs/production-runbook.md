@@ -69,7 +69,7 @@ ANTHROPIC_API_KEY=
 
 AI_VISITOR_REPORT_PROVIDER=openai        # resolved separately from AI_PROVIDER
 OPENAI_API_KEY=                          # required for visitor reports (ADR-023)
-OPENAI_MODEL=gpt-6.3-astra               # pin it; do not inherit a provider default
+OPENAI_MODEL=gpt-6.3-astra               # verified: Responses API + structured outputs
 OPENAI_STORE_RESPONSES=false             # the API retains responses 30 days otherwise
 AI_VISITOR_REPORT_QUEUE=                 # defaults to AI_QUEUE, then the default queue
 VISITOR_REPORTS_DISK=                    # defaults to REPORTS_DISK — keep it PRIVATE
@@ -287,16 +287,24 @@ and will generate `http://` URLs.
 
 ## 6. Queue worker
 
-Three jobs are queued: notification dispatch, day-plan carry-forward, and AI
-form generation. The connection is `database`, so no broker is needed. Nothing
-in the queue path uses `proc_open` — jobs run inside the worker process.
+Four jobs are queued: notification dispatch, day-plan carry-forward, AI form
+generation, and **visitor report drafting**. The connection is `database`, so no
+broker is needed. Nothing in the queue path uses `proc_open` — jobs run inside
+the worker process.
+
+**Visitor report drafting is the one job that does not use the default queue.**
+It goes on whatever `AI_VISITOR_REPORT_QUEUE` names — `ai` in `.env.example` —
+so every worker command below names both queues. A worker listening only on
+`default` drains normally, exits reporting nothing wrong, and leaves every
+report sitting at *Drafting* with an empty `failed_jobs` table. Queue order is
+significant: `--queue=ai,default` drains `ai` first.
 
 ### On a VPS or anywhere with a process supervisor
 
 ```ini
 # /etc/supervisor/conf.d/bmp-worker.conf
 [program:bmp-worker]
-command=php /var/www/bmp/artisan queue:work database --sleep=3 --tries=3 --max-time=3600
+command=php /var/www/bmp/artisan queue:work database --queue=ai,default --sleep=3 --tries=3 --max-time=3600
 directory=/var/www/bmp
 user=www-data
 autostart=true
@@ -314,24 +322,67 @@ kill long processes. Drive the queue from cron instead, with a worker that
 **exits when the queue is empty**:
 
 ```cron
-*/5 * * * * cd /home/USER/bmp && /usr/local/bin/php artisan queue:work --stop-when-empty --tries=3 --max-time=240 >> storage/logs/queue.log 2>&1
+*/5 * * * * cd /home/USER/bmp && /usr/local/bin/php artisan queue:work --queue=ai,default --stop-when-empty --tries=3 --max-time=240 >> storage/logs/queue.log 2>&1
 ```
 
+- `--queue=ai,default` is **not optional**. Without it the worker takes only
+  `default` and every visitor report stays at *Drafting*. Match this list to
+  `AI_VISITOR_REPORT_QUEUE` and `AI_QUEUE`.
 - `--stop-when-empty` makes the worker drain the queue and exit, so it never
   becomes a long-running process.
 - `--max-time=240` caps it below the 5-minute cron interval, so two workers
   never overlap.
 - Every job is idempotent, so a job picked up twice cannot double-write.
 - **Latency is the cron interval.** A notification queued at 10:01 sends at
-  10:05. That is the trade shared hosting imposes; tighten the interval if the
-  plan allows it.
+  10:05. A report submitted at 10:01 starts drafting at 10:05 and is ready to
+  review a minute or two later. That is the trade shared hosting imposes;
+  tighten the interval if the plan allows it.
 
 Restart the worker on every deploy (`php artisan queue:restart`) or it keeps
-running the old code. `DB_QUEUE_RETRY_AFTER` (default 90s) must exceed the
-longest job's runtime.
+running the old code.
+
+### Timeouts must be ordered, or a report is billed twice
+
+Three numbers have to stay in this order:
+
+| Setting | Default | Why |
+|---|---|---|
+| `OPENAI_TIMEOUT` | 120s | How long the provider gets to answer. |
+| `DraftVisitorReportJob::timeout()` | 180s | Derived as the above + 60. The worker must not kill a request that is still in flight. |
+| `DB_QUEUE_RETRY_AFTER` | **300s** | The queue must not hand a *running* job to a second worker. |
+
+The framework's default `retry_after` is **90 seconds**, which is below the job
+timeout. Left at 90, a provider call that takes two minutes is treated as
+abandoned at 90 seconds and the same report is sent to the provider a second
+time — a duplicate charge for a draft the first call was about to return. The
+drafting row is still `pending` while the call is in flight, so the service's
+idempotency guard does not catch this: it refuses a *settled* version, not a
+concurrent one. **Set `DB_QUEUE_RETRY_AFTER=300`.**
+
+If you raise `OPENAI_TIMEOUT`, raise the other two with it.
+
+Also keep `--max-time` above the job timeout where you can. At `--max-time=240`
+a draft starting at second 200 is cut off at 240 and retried on the next cron
+run; that is safe, just slower.
 
 Failures are visible in three places: the `failed_jobs` table, the dispatch's own
 `status`/`error`/`attempts` columns, and the Notifications screen.
+
+### Telling the three report states apart, from the menu
+
+When someone reports that a health check report "isn't working", the panel on
+the lead says which of three different problems it is. **Operations → Visitors
+& leads → open the lead → Health check report.**
+
+| What the panel shows | What it means | What to do |
+|---|---|---|
+| **Drafting**, and it stays there for more than two cron intervals | The job is queued and no worker has taken it. Almost always the `--queue` list. | On the server: `php artisan queue:monitor database:ai` or `SELECT queue, count(*) FROM jobs GROUP BY queue`. If rows sit on `ai`, the cron is missing `--queue=ai,default`. `failed_jobs` will be empty — that is the signature of this fault, not evidence that nothing is wrong. |
+| **Draft failed**, with a reason | The worker ran and the provider refused, was unreachable, or returned something that did not validate. The reason is printed on the panel. | Fix the cause (key, model name, billing, network), then press **Retry** on the lead. The answers and scores are untouched; the retry becomes the next version and the failed one stays on the record. |
+| **Awaiting approval** | Nothing is wrong. The draft is written and is waiting for a person. | A user who did **not** request it opens the lead and presses **Approve** or **Reject**. Downloads appear only after approval. |
+
+A fourth state is worth naming because it looks like a fault and is not: a lead
+assessed before this feature existed shows **no report at all** and offers
+*Generate report*. Nothing historical is drafted by deploying.
 
 ## 7. Scheduler
 
@@ -566,7 +617,7 @@ After any deploy or restore, signed in as an Admin:
 Then confirm the background side:
 
 ```bash
-php artisan queue:work --once --stop-when-empty   # a worker can claim a job
+php artisan queue:work --queue=ai,default --once --stop-when-empty  # a worker claims a job
 php artisan schedule:list                          # both commands, sane next-run times
 php artisan about                                  # env=production, debug=false, caches on
 ```
