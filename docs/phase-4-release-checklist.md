@@ -265,12 +265,10 @@ writing is not.
    correct in `config/` and `.env.example`, but an existing `.env` on the host
    will still carry the old values.
 
-4. **Make sure the host runs PHP 8.4.1 or newer.** Twenty Symfony packages
-   require it while `composer.json` still declares `php: ^8.3`. Tightening
-   that declaration to `^8.4.1` would make a wrong host fail at
-   `composer install` instead of at runtime — left as your call, since it is a
-   constraint change rather than a security patch. Either way, run
-   `composer check-platform-reqs --no-dev` on the host before release.
+4. **Make sure the host runs PHP 8.4.1 or newer.** `composer.json` now
+   declares `php: ^8.4.1`, so a PHP 8.3 host is refused at `composer install`
+   with the reason named rather than appearing to work. Confirm on the host
+   with `composer check-platform-reqs --lock --no-dev`.
 
 5. **Provision at least two Super Admins** before go-live, per the runbook.
 
@@ -382,27 +380,35 @@ here.** The patch was taken anyway: not reproducing two plausible vectors is
 not the same as proving no vector exists, and the exact one is not published
 where this environment can read it.
 
-### PHP version — a release blocker worth naming
+### PHP version — found, then fixed
 
-**The deployment floor is PHP 8.4.1, not 8.3.** Twenty Symfony packages
-require `php >=8.4.1`, while `composer.json` declares `php: ^8.3`. This is
-**pre-existing** — the same twenty required it at commit `a1bd1a4`, before this
-update — but it means `composer install` on a PHP 8.3 host fails, and the
-declared constraint will not warn anyone in advance.
+**The deployment floor is PHP 8.4.1, not 8.3.** Twenty Symfony packages require
+`php >=8.4.1`, while `composer.json` declared `php: ^8.3`. That was
+**pre-existing** — the same twenty required it at commit `a1bd1a4`, before the
+dependency update — and it meant `composer install` failed on a PHP 8.3 host
+with nothing in the declared constraint to warn anyone first.
 
-`composer.json` was deliberately **not** changed, because tightening a declared
-constraint is a decision to make rather than fold into a security patch. It is
-listed under REQUIRES OWNER ACTION.
+The root requirement is now `^8.4.1`, in its own commit. Only two lines of
+`composer.lock` changed with it — the `content-hash` and the `platform.php`
+entry. **Every one of the 136 locked packages keeps its exact version, commit
+reference, dist URL and shasum**; this was verified field by field, and
+Composer itself reported *Nothing to modify in lock file*.
 
-Run this on the host before release. It exits non-zero if anything is missing:
+What that buys, demonstrated on both versions:
+
+| | `composer check-platform-reqs --lock --no-dev` |
+|---|---|
+| **PHP 8.4.29** | every requirement `success`, **exit 0** |
+| **PHP 8.3.6** | `php 8.3.6  symfony/clock requires php (>=8.4.1)  failed`, **exit 1** |
+
+`composer validate --strict` passes on both.
+
+Run this on the host before release:
 
 ```bash
-composer check-platform-reqs --no-dev
-php -v        # must report 8.4.1 or newer
+php -v                                         # must report 8.4.1 or newer
+composer check-platform-reqs --lock --no-dev   # exits non-zero if anything is missing
 ```
-
-Verified in the PHP 8.4.29 environment: every requirement reports `success`,
-exit code 0.
 
 ## Production commands
 

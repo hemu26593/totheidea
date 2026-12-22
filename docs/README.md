@@ -20,7 +20,7 @@ sessions, forms, assessments, reporting, AI) has been built yet.
 | Layer | Choice | Version |
 | --- | --- | --- |
 | Framework | Laravel | 13.29.0 |
-| Language | PHP | 8.4.x — **8.4.1 is the real floor**, despite `composer.json` saying `^8.3` (twenty Symfony packages require `>=8.4.1`) |
+| Language | PHP | **8.4.1 or later** (`composer.json` requires `^8.4.1`; twenty Symfony packages require `>=8.4.1`) |
 | Dependency manager | Composer | 2.8.12 |
 | JavaScript runtime | Node.js | 22.22.2 |
 | Package manager | npm | 10.9.7 |

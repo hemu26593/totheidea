@@ -15,7 +15,7 @@ to carry out, not a description of something already running.
 
 | | |
 |---|---|
-| PHP | **8.4.1 or later** — not 8.3; see the note below |
+| PHP | **8.4.1 or later** — `composer.json` requires `^8.4.1` |
 | PHP extensions | `ctype` `curl` `dom` `fileinfo` `filter` `hash` `mbstring` `openssl` `pcre` `pdo` `pdo_mysql` `session` `tokenizer` `xml` `zip` `intl` |
 | Database | **MySQL 8.0+** (ADR-006). InnoDB, `utf8mb4` / `utf8mb4_0900_ai_ci` |
 | Web server | nginx or Apache, document root **`public/`** |
@@ -24,11 +24,15 @@ to carry out, not a description of something already running.
 | Process supervisor | systemd or supervisor, for the queue worker |
 | Cron | for the scheduler |
 
-> **The declared constraint understates the real floor.** `composer.json`
-> requires `php: ^8.3`, but twenty Symfony 8.x packages in the lock require
-> `php >=8.4.1`. On a PHP 8.3 host `composer install` fails outright. Check the
-> host with `composer check-platform-reqs --no-dev` — it exits non-zero if
-> anything is missing — rather than trusting the constraint in `composer.json`.
+> **8.4.1, not 8.3.** Twenty Symfony 8.x packages in the lock require
+> `php >=8.4.1`, so `composer install` fails outright on a PHP 8.3 host. The
+> root `composer.json` now declares `^8.4.1` to match, which means a wrong host
+> is refused at install time with the reason named, instead of appearing to
+> work. Confirm before deploying:
+>
+> ```bash
+> composer check-platform-reqs --lock --no-dev   # exits non-zero if anything is missing
+> ```
 
 
 Outbound HTTPS is required only if the AI provider or a mail provider is
@@ -273,7 +277,7 @@ its own `AddHandler` line — leave it in place.
 
 | Setting | Value | Why |
 |---|---|---|
-| PHP version | **8.4.1+** | `composer.json` says `^8.3`, but twenty Symfony packages require `>=8.4.1`. Verify with `composer check-platform-reqs --no-dev`, not with the declared constraint. |
+| PHP version | **8.4.1+** | `composer.json` requires `^8.4.1`, matching the twenty Symfony packages that require `>=8.4.1`. Verify with `composer check-platform-reqs --lock --no-dev`. |
 | `upload_max_filesize` | ≥ 21M | the app accepts 20 MB documents |
 | `post_max_size` | ≥ 21M | same |
 | `memory_limit` | ≥ 256M | report generation |
