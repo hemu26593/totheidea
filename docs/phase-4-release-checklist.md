@@ -147,12 +147,64 @@ route list all pass.
 
 ### Test results, reported separately
 
+Run twice: once on the dependencies as committed at `a1bd1a4`, and again after
+the scoped dependency update.
+
 | | Tests | Assertions | Skipped | Failures |
 |---|---|---|---|---|
-| **SQLite** (in-memory, `phpunit.xml`) | **1527 passed** | 12,254 | 6 | **0** |
-| **MySQL 8.4.13** (`phpunit.mysql.xml`) | **1533** | 12,264 | 6 | **0** |
+| **SQLite** before the update | 1527 passed | 12,254 | 6 | **0** |
+| **SQLite** after the update | **1527 passed** | 12,256 | 6 | **0** |
+| **MySQL 8.4.13** before | 1533 | 12,264 | 6 | **0** |
+| **MySQL 8.4.13** after | **1533** | 12,266 | 6 | **0** |
 
-Laravel Pint: **PASS, 586 files**.
+Laravel Pint: **PASS, 586 files** (on v1.33.0 after the update).
+`npm run build`: clean, `app-BWNDT0OZ.css` 54.00 kB — byte-identical hash
+before and after, as expected since no frontend dependency moved.
+
+### The workflows most exposed to a framework update, re-checked
+
+Targeted suites, after the update:
+
+| Workflow | Tests |
+|---|---|
+| Login, passwords, registration | 189 passed |
+| Permissions, roles, user policy and service | 151 passed |
+| Customers | 176 passed |
+| Participant questionnaire, external forms, form links | 168 passed |
+| Visitors | 260 passed |
+| Visitor reports | 69 passed |
+
+And live, on the disposable database, because a passing suite and a working
+screen are not the same claim:
+
+- **Login** on Fortify v1.45.0: `GET /login` 200 with a CSRF token, a wrong
+  password rejected, the correct one redirecting to `/dashboard` with the
+  session authenticated. `GET /register` still **404** (ADR-007 holds).
+- **Role permissions** resolve exactly as configured: Staff hold
+  `visitors.view`, `visitors.review` and `reports.view` but **not**
+  `reports.export` or `ai.forms.approve`; Admin holds those but **not**
+  `users.delete`; Super Admin holds all.
+- **Livewire customer creation** on v4.4.13: an admin created a customer
+  through the component — status `active`, primary contact created, one
+  enrollment row, which is programme entry as one action. A Staff user was
+  **refused at mount with 403** and created nothing. (Livewire renders an
+  authorization failure as a 403 response rather than letting it escape, so
+  the status is what to assert — a first probe that expected a thrown
+  exception reported a false regression.)
+- **The private participant form**: a grant was issued and the link fetched,
+  200.
+- **The public visitor QR form**: signed out, exactly one assessment, one
+  report version, one job on the `ai` queue; a reload re-posted the same token
+  and wrote nothing; the confirmation leaked no score, band, percentage,
+  department or id.
+- **The queued report** drafted, was approved by someone other than the
+  requester, and exported to both formats. CRM, PDF and PPTX still agree on
+  every figure and band; 4 pages, 13 slides, 11 editable tables, no shape
+  overflowing a slide.
+
+**The provider in all of these was a test double, clearly labelled.** The
+report prints its own provenance on its last page: *Written by: test-double
+test-double-v1*.
 
 ---
 
@@ -213,67 +265,144 @@ writing is not.
    correct in `config/` and `.env.example`, but an existing `.env` on the host
    will still carry the old values.
 
-4. **Decide on the dependency advisories** (next section).
+4. **Make sure the host runs PHP 8.4.1 or newer.** Twenty Symfony packages
+   require it while `composer.json` still declares `php: ^8.3`. Tightening
+   that declaration to `^8.4.1` would make a wrong host fail at
+   `composer install` instead of at runtime — left as your call, since it is a
+   constraint change rather than a security patch. Either way, run
+   `composer check-platform-reqs --no-dev` on the host before release.
 
 5. **Provision at least two Super Admins** before go-live, per the runbook.
 
 ---
 
-## Dependency advisories
+## Dependency advisories — resolved
 
-Audited from the current lock, production and development separated.
+Audited from the lockfile, production and development separated, before and
+after a scoped update.
 
 | | Packages affected | Advisories | Critical | High |
 |---|---|---|---|---|
-| **Production** | 18 | 152 | 1 | 42 |
-| Dev-only (extra) | 1 (`laravel/pint`) | 1 | 0 | 0 |
+| Production **before** | 18 | 152 | 1 | 42 |
+| Production **after** | **0** | **0** | 0 | 0 |
+| Dev-only before | 1 (`laravel/pint`) | 1 | 0 | 0 |
+| Dev-only after | **0** | **0** | 0 | 0 |
 
-**The single critical is not reachable in this deployment.** It is
-`spomky-labs/pki-framework` 1.6.1, "name constraints are never enforced during
-certification path validation" — X.509 path validation, reached only through
-Fortify's WebAuthn/passkey support. Passkeys are **not enabled**
-(`config/fortify.php` omits the feature) and `route:list` registers no passkey
-route. The same applies to 18 more highs in that package and to
-`web-auth/*` and `spomky-labs/cbor-php`. **It becomes a genuine critical the
-day someone turns passkeys on** — so it should be fixed before that, not
-because of this release.
+`composer audit --locked --no-dev` now reports *No security vulnerability
+advisories found.* All 152 cleared. **Nothing was suppressed, ignored or
+written off as unreachable** — every advisory was fixed by moving the package.
 
-What *is* reachable, and matters for this release:
+### What moved, and why that set
 
-| Package | Installed | Fixed in | Why it is reachable here |
-|---|---|---|---|
-| `laravel/framework` | v13.29.0 | 13.44.1 | DoS via crafted JSON body, and numeric validation exhaustion via extreme exponents — **the public health-check form accepts posted integers from anyone** |
-| `symfony/http-foundation` | v8.1.6 | 8.1.15 | Multipart FileBag pointing at server files; ReDoS via the `Cache-Control` request header — every request path |
-| `symfony/mime`, `symfony/mailer` | v8.1.6 | 8.1.15 | Quadratic and memory-exhaustion parsing of email headers — reachable once `MAIL_MAILER` is a real transport |
-| `guzzlehttp/guzzle` | 8.1.0 | 8.8.1 | Proxy request header used as the HTTP proxy on CLI — the queue worker is CLI and the OpenAI provider goes through it |
-| `league/commonmark` | 2.10.0 | 2.11.1 | GFM table ReDoS; no application code calls it, so low practical exposure |
-| `symfony/serializer` | v8.1.6 | 8.1.15 | Several highs; no application code calls it |
+Composer was given an explicit package list, never an unrestricted
+`composer update`. The list was found by starting from the 18 packages
+carrying advisories and adding only what Composer itself named as blocking,
+one round at a time: `laravel/passkeys`, `laravel/prompts`,
+`guzzlehttp/promises`, `guzzlehttp/psr7`. It converged after three rounds on
+22 packages.
 
-**Every one of these is fixed by a patch-level release inside the constraints
-already in `composer.json`.** No constraint needs widening.
+That matters, because the obvious `--with-all-dependencies` on the same 18
+roots moves **72** packages and includes **`brick/math` 0.18.0 → 1.0.0, a major
+version**. The explicit list moves **26** and keeps `brick/math` at 0.18.0.
 
-**This was deliberately not done here**, per the instruction to keep broad
-dependency upgrades in a separate change. A plain `composer update` moves about
-60 packages and includes `brick/math` 0.18.0 → 1.0.0, a major bump — too much
-to fold into a release-verification commit. `composer.lock` is unchanged; the
-audit ran `--dry-run` and the lock was diffed afterwards to confirm it.
+`brick/math` 1.0.0 turned out not to be required by anything: `ramsey/uuid`
+4.9.3 caps it at `<=0.18`, 4.10.0 merely *permits* `^1.0`, and every other
+dependent already allowed it. Composer was simply taking the highest available.
+Leaving `ramsey/uuid` alone keeps the cap and the major bump never arises —
+**so no major upgrade and no `composer.json` constraint change was needed.**
 
-Recommended as its own change, before this goes live:
+Two consequences worth seeing:
 
-```bash
-composer update --with-all-dependencies \
-  laravel/framework symfony/http-foundation symfony/http-kernel \
-  symfony/mime symfony/mailer symfony/serializer symfony/routing \
-  symfony/error-handler guzzlehttp/guzzle league/commonmark \
-  nesbot/carbon livewire/livewire laravel/fortify vlucas/phpdotenv
-composer audit --locked --no-dev
-php artisan test          # expect 1527 passing
+- Most of Symfony stayed on the 8.1 line (`http-kernel`, `mailer`, `routing`,
+  `serializer` → 8.1.15) rather than being dragged to 8.2.
+- `laravel/fortify` v1.39.0 → v1.45.0 brings `laravel/passkeys` v0.2.1 →
+  v0.3.1 with it. A 0.x minor is a breaking change by convention, and Fortify
+  is the authentication package, so this is the riskiest single move in the
+  set. It was taken deliberately: Fortify's two advisories are both on the
+  **login path** — a throttle bypass using characters the database collation
+  ignores, and login timing that reveals whether an email is registered — and
+  the login path is reachable by anyone who can see the sign-in page. The
+  passkeys code it drags along is disabled and unrouted. Login was re-tested
+  live afterwards.
+
+### The 26 package changes
+
+```
+guzzlehttp/guzzle              8.1.0    => 8.8.1      laravel/prompts      v0.3.24 => v0.3.29
+guzzlehttp/promises            3.0.2    => 3.2.0      league/commonmark    2.10.0  => 2.11.1
+guzzlehttp/psr7                3.1.0    => 3.7.0      livewire/livewire    v4.4.3  => v4.4.13
+laravel/fortify                v1.39.0  => v1.45.0    nesbot/carbon        3.13.2  => 3.16.1
+laravel/framework              v13.29.0 => v13.48.0   spomky-labs/cbor-php 3.3.3   => 3.5.0
+laravel/passkeys               v0.2.1   => v0.3.1     spomky-labs/pki-fw   1.6.1   => 1.6.4
+symfony/error-handler          v8.1.5   => v8.2.2     symfony/mime         v8.1.6  => v8.2.2
+symfony/http-foundation        v8.1.6   => v8.2.2     symfony/routing      v8.1.6  => v8.1.15
+symfony/http-kernel            v8.1.6   => v8.1.15    symfony/serializer   v8.1.6  => v8.1.15
+symfony/mailer                 v8.1.5   => v8.1.15    vlucas/phpdotenv     v5.7.0  => v5.8.1
+web-auth/cose-lib              4.7.1    => 4.9.0      web-auth/webauthn-lib 5.3.8  => 5.3.19
+laravel/pint (dev only)        v1.30.5  => v1.33.0
+
+new: spomky-labs/aes-key-wrap v7.0.1, symfony/polyfill-deepclone v1.44.1,
+     symfony/polyfill-php81 v1.38.1, symfony/polyfill-time v1.42.0
 ```
 
-Then `spomky-labs/*` and `web-auth/*` separately, or whenever passkeys are
-considered.
+`laravel/pint` is development-only and cannot reach the production artifact,
+but it carried an arbitrary-file-write advisory and the fix was in-constraint,
+so it was taken rather than left in the toolchain.
 
----
+`composer validate` reports `./composer.json is valid`. `composer.json` itself
+is **unchanged** — every move fits the constraints already declared.
+
+### The two Laravel advisories, checked against the real request path
+
+Step 1 asked for these to be verified rather than taken on trust. The advisory
+text is not publicly readable from this environment — GitHub access here is
+scoped to this repository, and Packagist publishes the titles without
+descriptions — so they were tested against the application instead.
+
+| | CVE-2026-142612 (JSON body) | CVE-2026-142610 (numeric exponent) |
+|---|---|---|
+| Fixed in | 13.38.0 | 13.44.1 |
+| Reproduced on v13.29.0? | **No** | **No** |
+
+- **Deep JSON nesting never reaches Laravel.** PHP's own `json_decode` depth
+  limit is 512; at depth 5,000 it refuses outright. Timings were flat at 0.7–0.9 ms
+  from depth 1,000 to 50,000.
+- **Large JSON bodies cost linear time, not quadratic.** A 100,000-key object,
+  a 5 MB string and a 200,000-element array cost 98 ms, 116 ms and 187 ms.
+- **Every one was rejected 419 before validation** — CSRF applies to the public
+  POST, and the route is additionally throttled to 40 submissions per minute
+  per IP.
+- **Extreme exponents are rejected in under 2 ms.** `1e1000000` and a
+  100,001-digit integer both fail the `integer` rule immediately, and the same
+  held for the `numeric` rule at `1e10000000`.
+
+So the claim in the earlier draft of this checklist — that these were reachable
+through the public health-check form — **was overstated, and is corrected
+here.** The patch was taken anyway: not reproducing two plausible vectors is
+not the same as proving no vector exists, and the exact one is not published
+where this environment can read it.
+
+### PHP version — a release blocker worth naming
+
+**The deployment floor is PHP 8.4.1, not 8.3.** Twenty Symfony packages
+require `php >=8.4.1`, while `composer.json` declares `php: ^8.3`. This is
+**pre-existing** — the same twenty required it at commit `a1bd1a4`, before this
+update — but it means `composer install` on a PHP 8.3 host fails, and the
+declared constraint will not warn anyone in advance.
+
+`composer.json` was deliberately **not** changed, because tightening a declared
+constraint is a decision to make rather than fold into a security patch. It is
+listed under REQUIRES OWNER ACTION.
+
+Run this on the host before release. It exits non-zero if anything is missing:
+
+```bash
+composer check-platform-reqs --no-dev
+php -v        # must report 8.4.1 or newer
+```
+
+Verified in the PHP 8.4.29 environment: every requirement reports `success`,
+exit code 0.
 
 ## Production commands
 

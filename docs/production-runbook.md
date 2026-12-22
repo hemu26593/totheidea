@@ -15,7 +15,7 @@ to carry out, not a description of something already running.
 
 | | |
 |---|---|
-| PHP | **8.3 or later** (developed and tested on 8.4) |
+| PHP | **8.4.1 or later** — not 8.3; see the note below |
 | PHP extensions | `ctype` `curl` `dom` `fileinfo` `filter` `hash` `mbstring` `openssl` `pcre` `pdo` `pdo_mysql` `session` `tokenizer` `xml` `zip` `intl` |
 | Database | **MySQL 8.0+** (ADR-006). InnoDB, `utf8mb4` / `utf8mb4_0900_ai_ci` |
 | Web server | nginx or Apache, document root **`public/`** |
@@ -23,6 +23,13 @@ to carry out, not a description of something already running.
 | Composer | 2.x |
 | Process supervisor | systemd or supervisor, for the queue worker |
 | Cron | for the scheduler |
+
+> **The declared constraint understates the real floor.** `composer.json`
+> requires `php: ^8.3`, but twenty Symfony 8.x packages in the lock require
+> `php >=8.4.1`. On a PHP 8.3 host `composer install` fails outright. Check the
+> host with `composer check-platform-reqs --no-dev` — it exits non-zero if
+> anything is missing — rather than trusting the constraint in `composer.json`.
+
 
 Outbound HTTPS is required only if the AI provider or a mail provider is
 enabled. The frontend build has no external network dependency (`vite.config.js`
@@ -158,7 +165,7 @@ server {
     location / { try_files $uri $uri/ /index.php?$query_string; }
 
     location ~ \.php$ {
-        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+        fastcgi_pass unix:/run/php/php8.4-fpm.sock;
         fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
         include fastcgi_params;
     }
@@ -189,7 +196,7 @@ this section as authoritative over section 3 where they disagree.
 | Node / npm on the server | absent → run `npm run build` **locally** and upload `public/build/` |
 | A process supervisor | absent → the queue runs from cron (section 6) |
 | `proc_open` | frequently disabled → why the scheduler uses `Schedule::call()` (section 7) |
-| Root / a chosen PHP binary | use the cPanel PHP selector; set it to **8.3 or later** |
+| Root / a chosen PHP binary | use the cPanel PHP selector; set it to **8.4.1 or later** |
 
 **Visitor report exports need nothing from this list.** The PDF and the
 PowerPoint are written in pure PHP — the `.pptx` by a hand-rolled ZIP writer
@@ -266,7 +273,7 @@ its own `AddHandler` line — leave it in place.
 
 | Setting | Value | Why |
 |---|---|---|
-| PHP version | **8.3+** | `composer.json` requires `^8.3` |
+| PHP version | **8.4.1+** | `composer.json` says `^8.3`, but twenty Symfony packages require `>=8.4.1`. Verify with `composer check-platform-reqs --no-dev`, not with the declared constraint. |
 | `upload_max_filesize` | ≥ 21M | the app accepts 20 MB documents |
 | `post_max_size` | ≥ 21M | same |
 | `memory_limit` | ≥ 256M | report generation |
