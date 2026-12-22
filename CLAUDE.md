@@ -211,6 +211,19 @@ Its three surfaces (ADR-020) each carry a rule that is easy to undo by accident:
 - **The public form is plain HTML, not Livewire.** A Livewire component is a set
   of publicly invocable endpoints; a `<form method="POST">` is one. Do not
   convert it, and do not expose a Livewire component to an anonymous caller.
+- **Its steps are an enhancement, and the server renders all of them** (ADR-024).
+  One `<form>` holds the details step and the seven department steps; the
+  stepper hides all but one *in the browser*, after load. Back and Continue
+  never touch the network — `hidden` is not `disabled`, so a hidden radio still
+  posts. With scripting off the page is the long form it has always been, and
+  tests assert that no step arrives hidden and that exactly one form is sent.
+  Do not move the hiding to the server, and do not make a step its own request.
+  The counter reads checked radios, so moving between steps can never inflate
+  it. `DepartmentStyle` holds the accents and icons, deliberately outside
+  `HealthCheckDepartment` — the enum is what the scorer groups by and carries no
+  hex code. The public form's light palette is scoped to `html.hc` by
+  overriding `--color-*` tokens; the CRM stays black, and a literal colour
+  written in place of a token will not follow the theme.
 - **Idempotency is the UNIQUE index on `submission_token`**, not the disabled
   Submit button. The server issues the token, the form carries it back,
   `VisitorAssessmentService` checks it and also catches

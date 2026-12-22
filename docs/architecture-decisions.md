@@ -1665,3 +1665,98 @@ What remains unverifiable from here is not the documentation but the account:
 whether a given API project can actually call `gpt-6.3-astra` depends on its
 usage tier and its billing, and no amount of reading settles it. That is one
 real request, and it is the owner's to make.
+
+---
+
+## ADR-024: The public health check keeps one POST and gains a stepper that is only an enhancement
+
+**Status:** Accepted
+**Date:** 2026-12-22
+
+### Context
+
+ADR-020 built the public form as one page: thirty-five questions in seven
+departments, every one on screen at once, posted in a single request. It was
+right about the architecture and wrong about the experience. The instrument is
+answered by a manufacturing business owner standing at an exhibition stand, on
+their own phone, in hall lighting — and what that person was handed was a black
+page of thirty-five near-identical grey questions with no visible end.
+
+Three specific problems, none of them cosmetic:
+
+**Nothing told the visitor how far through they were.** Thirty-five questions
+of equal visual weight, no grouping a reader could feel, no count. The only way
+to learn how much was left was to scroll to the bottom.
+
+**Dark grey on black is the wrong contrast for the setting.** The CRM's palette
+is built for staff at a desk on a known machine; `#7f7f7f` on `#080808` is a
+deliberate, comfortable hierarchy there. Outdoors on a phone it is a wall.
+
+**The form promised something the application does not do.** "We need your
+name, business, number and email so we can send your results back", and
+"your results are reviewed before they are sent to you". Nothing is sent. The
+assessment is reviewed internally and a person decides what happens next —
+which is the sequence ADR-019 and ADR-023 exist to protect. A lead-generation
+form that opens with a promise it cannot keep is worse than a plain one.
+
+### Decision
+
+**The server still renders one form containing every step, and the page still
+posts exactly once.** Steps are hidden in the browser, by script, after the
+page has loaded. Back and Continue move between them and never touch the
+network, because `hidden` is not `disabled` and a hidden radio is still
+serialised with the rest. Delete the script and the page is the long form
+ADR-020 built — working, not degraded — which is also exactly what a visitor
+with scripting switched off is served, and what four tests assert.
+
+This is the narrow amendment to ADR-020's "no client-side state". There is now
+client-side state, and it is one integer: which step is on screen. It is never
+persisted, never sent, and never consulted by the server. Everything ADR-020
+decided for a reason is unchanged: plain HTML and not Livewire, one POST, the
+token as the idempotency key, the confirmation rendered from the POST rather
+than redirected to, no identifier accepted from the request, and nothing told
+to the visitor but that it arrived.
+
+**The palette is scoped by overriding tokens, not by adding utilities.** Every
+utility in the application resolves a `--color-*` custom property, so
+redefining those properties on `html.hc` re-themes the public form — shared
+components included — without one new class name and without reaching the CRM.
+`html.hc` also outranks the `:root` Tailwind emits them at, so no `!important`
+is needed. The CRM is black; this one page is ivory; the opt-in is a single
+class on one layout.
+
+**Colour is given meaning, and is never the only carrier of it.** Each
+department has an accent, a line icon with a silhouette of its own, a name and
+a number. A visitor who cannot distinguish emerald from teal loses nothing.
+The accents live in `DepartmentStyle`, deliberately outside
+`HealthCheckDepartment`: the enum is what the scorer groups by and what every
+stored score row names, and it has no business carrying a hex code.
+
+**Progress is counted, never inferred.** The counter reads radios that are
+actually checked. Visiting a step cannot raise it and skipping one cannot
+either, which is the only way "8 of 35 answered" can be worth printing.
+
+**A refusal reopens the step it is about.** `HealthCheckSteps::firstStepWithError`
+maps the error bag back to a step server-side, so a visitor who missed one
+rating in Quality Control returns to Quality Control with every other answer
+intact — not to the top of a form they have already filled in.
+
+### Consequences
+
+The public form is the only screen in the application with scripted behaviour
+of its own and the only one that is not black. Both are now load-bearing: a
+future change that moves the stepper's hiding to the server would break the
+no-scripting path, and a utility written against a literal colour rather than a
+token would not follow the scoped theme.
+
+The decorative seven-segment wheel must stay decorative. It is drawn as seven
+arcs of identical length and weight whatever the visitor answers, because there
+is no partial state it can be in, and therefore no way to read it as a result.
+On a page whose entire point is that the visitor is shown no score, a motif
+that could be mistaken for one would be the leak.
+
+Two things the browser does not do that this depends on, both found the hard
+way and both commented where they bite: `element.hidden = true` sets nothing on
+an `<svg>`, because `SVGElement` does not implement that IDL attribute; and
+Tailwind's preflight `svg { display: block }` outranks the browser's own
+`[hidden]` rule, so the attribute needs restoring in the scoped block.

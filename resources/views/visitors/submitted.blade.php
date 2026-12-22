@@ -15,11 +15,31 @@
     and writes nothing.
 --}}
 <x-layouts.visitor title="Assessment submitted">
-    <div class="rounded-lg bg-surface p-6 text-center ring-1 ring-line">
-        <div class="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-success-wash text-success ring-1 ring-success-line">
-            <span aria-hidden="true" class="text-lg leading-none">&check;</span>
+    <div class="mx-auto max-w-md py-10 text-center sm:py-16">
+        <div class="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-success-wash ring-1 ring-success-line">
+            <svg class="h-7 w-7 text-success" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4.5 12.5l5 5 10-10" />
+            </svg>
         </div>
 
-        <h1 class="mt-3 text-base font-semibold tracking-tight text-ink">{{ $confirmation }}</h1>
+        {{-- THE SENTENCE IS THE PAGE. It is asserted verbatim by a test, and
+             nothing may be added beside it that hints at a result: no score,
+             no band, no percentage, no download, and no sign that the
+             application recognised this company. --}}
+        <h1 class="mt-5 text-xl font-semibold leading-snug tracking-tight text-ink">
+            {{ $confirmation }}
+        </h1>
+
+        <p class="mt-3 text-[15px] leading-relaxed text-ink-2">
+            Your answers have been recorded. A member of the team will review them.
+        </p>
+
+        {{-- No link onward. There is nothing a visitor may open from here, and
+             a button that went anywhere would be a doorway into an
+             application they have no account on. --}}
+        <p class="mt-8 border-t border-line pt-5 text-xs text-ink-3">
+            You can close this page.
+        </p>
     </div>
 </x-layouts.visitor>
