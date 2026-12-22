@@ -448,9 +448,41 @@ class ScoringTest extends TestCase
     #[Test]
     public function the_scoring_service_is_the_only_class_that_opens_the_write_gate(): void
     {
-        // writeThrough is the single door. Anything else calling it would show
-        // up here.
-        $callers = [];
+        // writeThrough is the single door, and this now asserts PER GATE
+        // rather than counting the files that mention it. There are two score
+        // tables - submission_scores for participants and
+        // visitor_assessment_scores for leads (ADR-019) - and each has exactly
+        // one service permitted to open it. Matching on the qualified call is
+        // what makes this able to tell them apart: a service reaching for the
+        // other module's gate would previously have passed.
+        $this->assertSame(
+            ['ScoringService.php'],
+            $this->filesContaining('SubmissionScore::writeThrough('),
+            'Only ScoringService may open the submission_scores gate.',
+        );
+
+        $this->assertSame(
+            ['VisitorAssessmentService.php'],
+            $this->filesContaining('VisitorAssessmentScore::writeThrough('),
+            'Only VisitorAssessmentService may open the visitor_assessment_scores gate.',
+        );
+
+        // And exactly two classes declare a gate at all.
+        $this->assertSame(
+            ['SubmissionScore.php', 'VisitorAssessmentScore.php'],
+            $this->filesContaining('function writeThrough('),
+            'A third write gate means a third table of computed figures appeared without a decision.',
+        );
+    }
+
+    /**
+     * Source files under app/ whose contents include the given fragment.
+     *
+     * @return array<int, string>
+     */
+    private function filesContaining(string $fragment): array
+    {
+        $found = [];
 
         foreach ([
             app_path('Domain'), app_path('Services'), app_path('Models'), app_path('Policies'),
@@ -459,15 +491,15 @@ class ScoringTest extends TestCase
 
             foreach ($iterator as $file) {
                 if ($file->isFile() && $file->getExtension() === 'php'
-                    && str_contains((string) file_get_contents($file->getPathname()), 'writeThrough(')) {
-                    $callers[] = basename($file->getPathname());
+                    && str_contains((string) file_get_contents($file->getPathname()), $fragment)) {
+                    $found[] = basename($file->getPathname());
                 }
             }
         }
 
-        sort($callers);
+        sort($found);
 
-        $this->assertSame(['ScoringService.php', 'SubmissionScore.php'], $callers);
+        return $found;
     }
 
     #[Test]

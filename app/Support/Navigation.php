@@ -30,6 +30,10 @@ class Navigation
             self::section('Operations', [
                 self::item('Dashboard', 'dashboard', null),
                 self::item('Customers', 'customers.index', 'customers.view'),
+                // Leads, not participants (ADR-019). Its own permission, so
+                // somebody entitled to see participants is not thereby
+                // entitled to see the commercial pipeline.
+                self::item('Visitors & leads', 'visitors.index', 'visitors.view'),
                 self::item('Batches', 'batches.index', 'batches.view'),
                 self::item('Sessions', 'sessions.index', 'sessions.view'),
                 self::item('Assignments', 'assignments.index', 'assignments.view'),

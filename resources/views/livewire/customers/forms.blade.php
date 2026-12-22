@@ -18,10 +18,12 @@
         <x-ui.alert tone="danger" class="mb-4">{{ $message }}</x-ui.alert>
     @enderror
 
-    {{-- A link that has just been issued. Flashed rather than held as a
-         property: the plaintext token should live for one render, not for the
-         rest of the component's life on the page. --}}
-    @if ($issuedLink = session('issued_link'))
+    {{-- A link that has just been issued, rendered by the very response that
+         issued it. Not read from the session: a flash is a write to the
+         session store, and a single-use token has no business in one. Reload
+         this page and the panel is gone, which is the plaintext's whole
+         lifetime. --}}
+    @if ($issuedLink)
         <x-ui.copy-link class="mb-4"
                         :url="$issuedLink['url']"
                         :form="$issuedLink['form'] ?? null"

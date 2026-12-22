@@ -6,18 +6,24 @@ namespace App\Providers;
 
 use App\Domain\Ai\Contracts\AiProvider;
 use App\Domain\Ai\Providers\AnthropicMessagesProvider;
+use App\Domain\Ai\Providers\OpenAiResponsesProvider;
 use App\Domain\Ai\Providers\UnconfiguredAiProvider;
 use App\Domain\Notifications\Contracts\ChannelDispatcher;
 use App\Domain\Notifications\MailChannelDispatcher;
 use App\Domain\Notifications\UnconfiguredChannelDispatcher;
+use App\Domain\Visitors\Reporting\VisitorReportService;
+use App\Events\VisitorAssessmentRecorded;
 use App\Exceptions\AiProviderNotConfiguredException;
+use App\Listeners\QueueVisitorReportDraft;
 use App\Listeners\RecordAuthenticationAudit;
 use App\Models\User;
 use App\Policies\UserPolicy;
+use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Rules\Password;
 
@@ -35,10 +41,41 @@ class AppServiceProvider extends ServiceProvider
 
         Event::subscribe(RecordAuthenticationAudit::class);
 
+        // A recorded assessment gets a draft report (ADR-023). Registered
+        // explicitly rather than discovered, because this application does not
+        // enable event discovery and a listener nobody can find in the source
+        // is a listener nobody maintains.
+        Event::listen(VisitorAssessmentRecorded::class, QueueVisitorReportDraft::class);
+
         $this->configureTrustedProxies();
 
         $this->registerSuperAdminGate();
         $this->configurePasswordRules();
+        $this->registerVisitorRateLimiters();
+    }
+
+    /**
+     * Volume limits for the public health check (ADR-020).
+     *
+     * Named limiters rather than numbers in routes/web.php, because the right
+     * number depends on where the QR code is standing: a limit that is
+     * sensible on a visiting card is wrong in an exhibition hall, where every
+     * visitor shares the venue's single public IP.
+     *
+     * These bound VOLUME and nothing else. Unlike the access-grant limiter,
+     * there is no guessing to slow down here - the address is public and names
+     * nothing - so a 429 on this path means "too many people at once", never
+     * "somebody is probing".
+     */
+    private function registerVisitorRateLimiters(): void
+    {
+        RateLimiter::for('visitor-form-open', fn (Request $request): Limit => Limit::perMinute(
+            (int) config('visitors.public_form.open_per_minute', 120)
+        )->by($request->ip() ?? 'unknown'));
+
+        RateLimiter::for('visitor-form-submit', fn (Request $request): Limit => Limit::perMinute(
+            (int) config('visitors.public_form.submit_per_minute', 40)
+        )->by($request->ip() ?? 'unknown'));
     }
 
     /**
@@ -94,15 +131,46 @@ class AppServiceProvider extends ServiceProvider
      */
     private function registerAiProvider(): void
     {
-        $this->app->bind(AiProvider::class, function (): AiProvider {
-            return match ((string) config('ai.provider', 'null')) {
-                'null', '' => new UnconfiguredAiProvider,
-                'anthropic' => $this->app->make(AnthropicMessagesProvider::class),
-                default => throw AiProviderNotConfiguredException::unknownProvider(
-                    (string) config('ai.provider'),
-                ),
-            };
-        });
+        $this->app->bind(
+            AiProvider::class,
+            fn (): AiProvider => $this->makeAiProvider((string) config('ai.provider', 'null')),
+        );
+
+        // THE VISITOR MODULE CHOOSES ITS OWN TRANSPORT (ADR-023).
+        //
+        // A contextual binding rather than a second interface, because there
+        // is only one kind of thing here - a provider - and inventing a marker
+        // interface to tell two identical contracts apart would be ceremony.
+        // What differs is which setting decides, and that is exactly what a
+        // contextual binding expresses.
+        //
+        // The point is independence: configuring OpenAI for visitor reports
+        // must not silently move every customer form draft onto it, and
+        // configuring Anthropic for customers must not stop visitor reports
+        // working. Both resolve through makeAiProvider(), so neither can reach
+        // a driver the other cannot, and 'null' refuses loudly in both.
+        $this->app->when(VisitorReportService::class)
+            ->needs(AiProvider::class)
+            ->give(fn (): AiProvider => $this->makeAiProvider(
+                (string) config('ai.visitor_reports.provider', 'null'),
+            ));
+    }
+
+    /**
+     * One driver table, used by every binding above.
+     *
+     * There is deliberately no 'fake' or 'echo' driver. Production code does
+     * not fabricate AI responses; a test that needs one binds its own double,
+     * where it cannot be reached by a stray environment variable.
+     */
+    private function makeAiProvider(string $driver): AiProvider
+    {
+        return match ($driver) {
+            'null', '' => new UnconfiguredAiProvider,
+            'anthropic' => $this->app->make(AnthropicMessagesProvider::class),
+            'openai' => $this->app->make(OpenAiResponsesProvider::class),
+            default => throw AiProviderNotConfiguredException::unknownProvider($driver),
+        };
     }
 
     private function registerSuperAdminGate(): void

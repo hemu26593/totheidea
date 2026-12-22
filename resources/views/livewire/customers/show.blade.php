@@ -19,18 +19,11 @@
         <x-ui.alert tone="danger" class="mb-4">{{ $message }}</x-ui.alert>
     @enderror
 
-    {{-- The questionnaire link issued when this business was entered. Flashed,
-         so it survives exactly the redirect that brought us here and is then
-         gone: the plaintext token is stored nowhere and cannot be shown twice.
-         Issuing a fresh one is always available from the Forms tab. --}}
-    @if ($issuedLink = session('issued_link'))
-        <x-ui.copy-link class="mb-4"
-                        :url="$issuedLink['url']"
-                        :form="$issuedLink['form'] ?? null"
-                        :contact="$issuedLink['contact'] ?? null"
-                        :expires-at="$issuedLink['expires_at'] ?? null"
-                        :delivered="$issuedLink['delivered'] ?? false" />
-    @endif
+    {{-- No issued-link panel here, deliberately. A link is shown by the screen
+         and the response that issued it, never carried to another request:
+         carrying it means putting the plaintext in a store that outlives the
+         response, and the session store here is the database. Issuing a fresh
+         one is always available from the Forms tab. --}}
 
     <div class="grid gap-5 lg:grid-cols-3">
         <x-ui.card title="Overview" class="lg:col-span-1">

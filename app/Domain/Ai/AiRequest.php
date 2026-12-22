@@ -24,6 +24,7 @@ final readonly class AiRequest
      * @param  string  $context  the customer context, clearly delimited and treated as DATA
      * @param  array<string, mixed>|null  $outputSchema  the shape the answer must take, if structured
      * @param  string|null  $modelIdentifier  pinned by the prompt version for provenance; null uses the configured default
+     * @param  string|null  $schemaName  what to call this schema to the provider; null uses the configured default
      */
     public function __construct(
         public string $instructions,
@@ -31,6 +32,7 @@ final readonly class AiRequest
         public ?array $outputSchema = null,
         public ?string $modelIdentifier = null,
         public ?int $maxTokens = null,
+        public ?string $schemaName = null,
     ) {}
 
     public function expectsStructuredOutput(): bool

@@ -926,3 +926,742 @@ and the screen says why no link was created.
 questionnaire too. The demonstration dataset therefore contains six forms -
 five demonstration instruments and the client's real one - and its customers
 hold genuinely issued links rather than fabricated tokens.
+
+---
+
+## ADR-019: Visitors are not customers, and the health check is not a customer form
+
+**Status:** Accepted
+**Date:** 2026-12-21
+
+### Context
+
+The client runs a public-facing instrument, the **Manufacturing Business Health
+Check 360°**, as a lead-generation exercise. A manufacturer answers 35 rated
+questions from a permanent public URL or QR code, without an account and without
+any prior relationship, and the business gets back an internally reviewed
+report. The person answering is a *visitor*: someone who may never become a
+customer, and who must not be treated as one by the act of answering.
+
+Two source files define the instrument, and both were supplied by the client:
+
+- `TotheIdea_Google_Form_Question_Bank.csv` — the exact wording and order of the
+  35 questions, as a linear scale from 0 ("Not available") to 5 ("Excellent").
+- `TotheIdea_Manufacturing_Health_Check_360.xlsx` — the visitor fields, the
+  rating labels, the scoring formulas and the dashboard interpretations.
+
+The two were compared row by row before any code was written. They agree
+exactly: same department, same stage, same question text, same order, including
+the en dash in question 35. Neither file is read at runtime.
+
+The application already has a form engine (ADR-015, ADR-018), a scoring service,
+an AI generation + approval pipeline (ADR-014) and a report artifact layer. The
+question was whether a visitor assessment is one more thing that engine does.
+
+It is not, and the obstruction is structural rather than stylistic:
+
+1. **`form_submissions` requires both an enrolment and a customer.**
+   `enrollment_id` and `customer_id` are each NOT NULL with RESTRICT. A visitor
+   has neither. Recording one there means inventing a customer and an enrolment
+   for somebody who has not bought anything — exactly the fabrication that
+   `Enrollment`'s own ADR-017 exists to prevent.
+2. **A global form template is offered to every customer.**
+   `Livewire\Customers\Forms::availableTemplates()` returns every global
+   template with a published version. A visitor instrument published there would
+   appear on every customer's Forms tab and be issuable as a customer access
+   grant, which is the opposite of what it is for.
+3. **`questions` has one axis, and the health check has two.** Questions belong
+   to a section; the health check's questions belong to a *department* and a
+   *stage*, and a stage total aggregates across all seven departments. The
+   second axis would have to be smuggled into `bank_key` or `skill_area_id` and
+   parsed back out at scoring time — a scoring rule hidden in a string.
+4. **`ScoringService` writes `submission_scores`**, which are keyed to those
+   customer-bound submissions, so the scoring half could not be reused either.
+
+### Decision
+
+**The visitor module has its own five tables and shares none of the
+customer-owned ones.** `visitor_assessment_versions`,
+`visitor_assessment_questions`, `visitor_assessments`,
+`visitor_assessment_ratings` and `visitor_assessment_scores`. Not one of them
+carries a `customer_id`, an `enrollment_id`, a `batch_id` or an
+`access_grant_id`, and no BMP table gained a column pointing the other way.
+`VisitorAssessment` has no `customer()`, `enrollment()`, `batch()` or
+`accessGrant()` relation — not an omission, an invariant, and
+`VisitorIsolationTest` asserts the absence of each by schema introspection and
+by reflection, because a deliberate absence that nothing checks is a comment.
+
+The separation is also carried in the signatures: `VisitorAssessmentService`
+accepts no `Customer`, no `Enrollment`, no `User` and no `AccessGrant`. There
+is no parameter through which a visitor assessment could be attributed to a
+customer, so the rule cannot be broken by a caller passing the wrong thing.
+
+**What is reused is the conventions, not the tables.** A published version is
+immutable and refuses to be rewritten or deleted, exactly as `FormVersion` does.
+Positions are unique within a version. An answered version is RESTRICT, never
+cascade. Scores go through a `writeThrough()` gate that only the owning service
+opens, and are append-only, exactly as `SubmissionScore` is. The seeder is
+idempotent by refusal, exactly as `ParticipantQuestionnaireSeeder` is. One rule,
+one implementation — the five stages are `ProductivityStage`, the enum the BMP
+domain already declares, not a second copy of the same five words.
+
+**The instrument lives in code and is published by a seeder.**
+`ManufacturingHealthCheck` holds the canonical definition — all 35 questions
+with their department and stage — as application code, and
+`ManufacturingHealthCheckSeeder` publishes it from `DatabaseSeeder`. Production
+never reads a spreadsheet: the workbook and the CSV are source documents that
+were compared, transcribed once and verified against the stored rows, and they
+are not deployed. Running the seeder again publishes nothing: an already
+published version is left exactly as it is, and existing assessments therefore
+keep the wording and the scoring scheme they were assessed against.
+
+**Scoring is deterministic application code, and the bands are implemented
+rather than deferred.** `HealthCheckScorer` is pure: no database, no clock, no
+request. It groups each rating by the question's *own* department and stage,
+never by position arithmetic, so a question filed under the wrong heading
+changes the answer rather than hiding. The three band sets come from the
+client's own workbook formulas, verbatim:
+
+- department total /25 — `0–9` High, `10–17` Medium, `18–25` Maintain
+- stage total /35 — `0–13` Needs attention, `14–24` Improve consistency,
+  `25–35` Strong
+- overall total /175 — `0–35` Critical, `36–70` Weak, `71–105` Developing,
+  `106–140` Good, `141–175` Excellent
+
+This is the difference between this module and the heat-map bands that
+`ScoringService::bandFor()` still refuses to guess: there, no mapping exists and
+inventing one would be inventing the client's product; here, the client defined
+the thresholds themselves and the application implements what they wrote.
+Scores are stored as integers, bands are computed from those integers, and a
+percentage is derived from the applicable denominator for display only —
+`percentage()` is a method on `ScoreLine` and `VisitorAssessmentScore`, and
+there is no percentage column anywhere.
+
+The workbook's own caveat travels with the instrument, as
+`ManufacturingHealthCheck::CAVEAT`: these are proposed internal assessment
+bands, not industry benchmarks, and a score indicates self-reported system
+maturity, not an audit certification.
+
+**Every question requires an integer from 0 to 5, and nothing is preselected.**
+`RatingSheet` refuses a missing answer, a null, an empty string, a non-integer,
+anything out of range, and any rating for a question outside the version — and
+it does so *before* the transaction opens, so an incomplete submission writes
+nothing at all rather than a partial row. Zero is a valid answer and a blank is
+not nought; the refusal says so, because the two are different claims about a
+business. No default, no preselected value, no `DEFAULT_RATING` constant exists
+for a UI to inherit.
+
+**An assessment is a record, so it is never rewritten.**
+`visitor_assessments` has no `status` column and no draft state: a row exists
+only once 35 validated ratings have been accepted. The model refuses `updating`
+and `deleting` outright. This is enforced on the model and not only in the
+policy, because `Gate::before` grants a Super Admin every ability outside
+`authorization.guarded_abilities` — the policy alone would not stop one, and
+`VisitorIsolationTest` records that fact rather than wishing it away. A
+correction is a fresh assessment. A re-score appends.
+
+**Reading leads is its own permission.** `visitors.view` is a new permission in
+`config/authorization.php`, held by Admin and Staff and resolved for Super Admin
+through `Gate::before`. It is not a reading of `customers.view`, because a
+visitor is not a customer and the two audiences will not stay aligned. Export
+stays behind `reports.export`, which Staff does not hold. There is no `create`
+ability on `VisitorAssessmentPolicy`: visitors create their own assessments, and
+no internal user enters a lead on their behalf.
+
+### Consequences
+
+The BMP domain's own guards had to be made aware of the new tables, and each was
+made *stricter* in the process rather than merely wider:
+`SchemaIntegrityTest` now names the five visitor tables in a `VISITOR_TABLES`
+allowlist and separately asserts that none of them owns customer data, so "no
+table beyond the current phase may exist" still holds; `DomainVocabularyTest`
+asserts the exact enum filenames instead of counting them; and `ScoringTest`
+asserts per gate which service opens it, instead of tallying the files that
+mention `writeThrough(`.
+
+**The AI pipeline cannot be reused as it stands, and must not be bent to fit.**
+`ai_generations.customer_id` is NOT NULL ("there is no unscoped generation") and
+`generated_by` is NOT NULL ("an external access grant can never invoke it").
+Drafting a visitor report through that table would require a dummy customer or a
+fabricated requester, and both are refused. A later phase therefore needs a
+parallel provenance record for visitor report drafts, which **reuses ADR-014's
+invariant rather than weakening it**: the user who requests a draft can never be
+the user who approves it, `approve` stays in `guarded_abilities` so
+`Gate::before` cannot bypass it, and the approval row stays unique per draft. A
+visitor report becomes downloadable only once an authorized reviewer has
+approved it; nothing is published to anyone on the model's say-so.
+
+`report_artifacts` *is* reusable: it is already polymorphic on
+`subject_type`/`subject_id` with a nullable `generated_by`, so a visitor
+assessment can be its subject and an unattributed artifact is already a valid
+state. `ReportScope::customerIdFor()` fails closed on an unknown subject type,
+which is the correct default; extending it for a subject that has no owning
+customer is a deliberate change to make when that phase is built, not a
+side-effect of this one.
+
+This phase registers no route and no screen, and `VisitorIsolationTest` asserts
+that: the only unauthenticated surface in the application is still the two
+external form routes of ADR-015. The public URL and the QR code are a later
+phase, and when they arrive the token is not the authority — there is nothing to
+authorize, because a visitor assessment grants access to nothing.
+
+---
+
+## ADR-020: The public health check is an address, not a capability
+
+**Status:** Accepted
+**Date:** 2026-12-21
+
+### Context
+
+ADR-019 built the visitor health-check domain with no route and no screen. This
+decision adds the three surfaces that make it usable: one permanent public form
+for visitors, a printable QR code that resolves to it, and the internal
+Visitors & leads list and detail screens.
+
+The application already had exactly one unauthenticated surface — the external
+participant form of ADR-015 — and that one is built on a very specific idea: the
+token *is* the authority. It is re-validated from the database on every request,
+it is scoped to one customer's one form, and spending it is a write. Reusing
+that shape here was the obvious first instinct and it is wrong, because the two
+surfaces answer different questions.
+
+An ADR-015 link answers **"may this person see this form?"**. There is
+customer-owned data behind it, so something has to decide. The health-check URL
+answers nothing: there is no record behind it, no customer, no prior
+relationship, and nothing to read. It is printed on a banner at an exhibition
+and handed to strangers. A capability that everyone holds is not a capability —
+it is an address.
+
+That distinction is not pedantry. It decides what the URL may contain (nothing
+per-visitor, or printed material expires), what it may reveal (nothing about
+anyone who answered before), what rate limiting means (a hall full of people
+behind one NAT address is normal traffic, not an attack), and what "submitted
+twice" means (one person's phone, not two claims on one grant).
+
+Three further forces shaped this phase:
+
+1. **Exhibition-hall networks drop requests.** A visitor on a shared stand
+   connection taps Submit, sees nothing happen, and taps again. The browser
+   itself may retry a POST it believes was lost. Both produce two identical
+   requests, and both must produce one assessment.
+2. **The same business answers more than once.** The client expects a manufacturer
+   to retake the health check later, and expects two colleagues from one company
+   to answer separately. Those are different events with the same company name,
+   and the staff screen has to tell them apart without the application guessing.
+3. **Phase 1's rows are immutable.** `VisitorAssessment` blocks `update` and
+   `delete` on the model itself, not merely in the policy. Anything this phase
+   learns about an assessment after the fact cannot be written onto it.
+
+### Decision
+
+**The public form is a plain HTML form, not a Livewire component.** A Livewire
+component is a set of publicly invocable endpoints; exposing one anonymously
+means every public method on it is an anonymous endpoint. A `<form method="POST">`
+has exactly one. It also works with JavaScript disabled and survives a single
+failed request without losing the sitting, which matters more on a stand
+connection than live validation does.
+
+**Idempotency is a UNIQUE index, not a disabled button.** The server issues a
+`submission_token` when it renders the form, the form carries it back, and
+`visitor_assessments.submission_token` is UNIQUE. `VisitorAssessmentService`
+checks for the token before it writes and catches
+`UniqueConstraintViolationException` if the check and the insert race: the loser
+rolls back its whole transaction and returns the winner's assessment. The
+disabled Submit button and the re-rendered confirmation are courtesies on top.
+The guarantee is in the schema, where a slow connection cannot reach it.
+
+The confirmation is **rendered from the POST**, not redirected to. A redirect
+would turn a reload into a fresh GET and a fresh token; rendering directly means
+a reload re-posts the same token, which by the rule above writes nothing.
+
+**A repeat is a fact; a possible repeat is a question.** Those are different
+kinds of claim and they are stored differently:
+
+- *Repeat assessment* — same normalised company **and** same normalised email.
+  This is derived on read by `RepeatAssessmentResolver` from
+  `company_key`/`email_key` and is never stored as a verdict. The preceding
+  assessment is whichever one of that identity was submitted immediately before,
+  so a third sitting links to the second and the second to the first.
+- *Possible repeat* — same normalised company and same normalised mobile, with a
+  **different** email. The application cannot know whether that is one person
+  with two addresses or two colleagues sharing an office number, so it does not
+  decide. An authorized user confirms or dismisses it, and that decision is a row
+  in `visitor_match_reviews` — a separate table, with its own actor, timestamp
+  and audit entry.
+
+Keeping the verdict in its own table is what lets Phase 1's immutability stand.
+There is no `status`, `reviewed_at`, `is_duplicate` or `repeat_of_id` column on
+`visitor_assessments`, and `SchemaIntegrityTest` asserts that there is not.
+
+**The normalised keys are an index of what the visitor typed, not a judgement
+about it.** `VisitorIdentity` lowercases and strips non-alphanumerics from the
+company, lowercases and trims the email, and keeps the last ten digits of the
+mobile so that `+91 98765 43210` and `098765 43210` match. It deliberately does
+*not* strip legal suffixes, undo Gmail's dots and plus-addressing, or
+transliterate: each of those would merge two businesses that a human can tell
+apart, and a false merge is worse than a missed one when the output is a sales
+conversation. The original values are stored untouched alongside.
+
+**The QR code encodes the bare URL and nothing else.** It is rendered as SVG, so
+it is vector art at any print size and needs no imaging extension, and it is
+generated on demand from `route('visitors.health-check')` rather than stored.
+There is no version, campaign or token in the query string, so printed material
+stays valid when the questionnaire's published version changes — which is the
+whole point of a permanent code. `bacon/bacon-qr-code` was already present as a
+transitive dependency of Laravel Fortify; this phase promotes it to a direct
+requirement rather than adding one.
+
+**The visitor sees a confirmation and nothing else.** No score, no band, no
+indication that the application recognised their company, and no link to an
+earlier assessment. A public form that reveals "we have seen you before" reveals
+one business's activity to whoever is holding the phone.
+
+**Reviewing a match is its own permission.** `visitors.view` is a read;
+confirming or dismissing a possible repeat is a write, so it is
+`visitors.review`, granted explicitly to Admin and Staff in
+`config/authorization.php`. The Livewire screens authorize in `mount()` and again
+in `render()` and in every action, the assessment identifier is `#[Locked]`, and
+`Show::decide()` re-reads the assessment and re-checks that the candidate is one
+the resolver actually produced before it writes — a request body cannot nominate
+an arbitrary pair.
+
+**`city` and `industry` became optional.** The brief requires name, company,
+mobile and email; everything else is a nicety. A required field a visitor cannot
+answer is a lead lost at the stand, so `VisitorDetails` takes them as nullable
+and the columns were made nullable to match. The four identifying fields stay
+required, and every rating stays required — zero is an answer, blank is not.
+
+**Rate limits are deliberately generous** (`config/visitors.php`: 120 opens and
+40 submissions per minute per IP). A QR code at a trade fair means a hundred
+visitors sharing one NAT address; a limit tuned for a login form would refuse
+the event it exists to serve. There is deliberately no "enabled" switch: a
+permanent printed URL that an operator can silently turn off is a dead end
+nobody notices.
+
+### Consequences
+
+The application now has **four** unauthenticated routes, not two, and the tests
+that policed "exactly two" were extended rather than relaxed.
+`VisitorIsolationTest` asserts the exact four controller methods, that no
+Livewire component is reachable unauthenticated, and separately that the public
+health check is an address and not a capability — it accepts no identifier of
+any kind from the request. `ExternalFormAccessTest`,
+`ExternalAccessUatTest` and `RouteAuthorizationTest` each name the new routes
+with the reason they are public, so adding a fifth still breaks a test.
+
+Three things remain open and are not faults:
+
+- **CSRF applies to the public POST.** A visitor who leaves the form open past
+  the session lifetime gets a 419 and loses their answers. The alternative —
+  exempting the route — trades a rare annoyance for a permanently forgeable
+  endpoint, so the token stays. If it proves to bite in the field, the fix is a
+  longer session lifetime for that one route, not an exemption.
+- **No honeypot or CAPTCHA.** Both reject real visitors some of the time, and at
+  this volume a junk lead costs a staff member ten seconds while a rejected one
+  costs a customer. Revisit when there is evidence of abuse, not before.
+- **Still no visitor-facing result.** The visitor is told their assessment was
+  submitted, and that is all the application promises. Drafting, approving and
+  delivering the report is Phase 3, under ADR-014's two-person rule and with the
+  parallel provenance record ADR-019 specifies — `ai_generations` still cannot be
+  reused, because it demands a customer and a requester a visitor does not have.
+
+---
+
+## ADR-021: A freshly issued link is handed over, never stored
+
+**Status:** Accepted
+**Date:** 2026-12-21
+
+### Context
+
+ADR-018 reversed the earlier "the URL is never returned" rule and let
+`FormLinkService::issue()` hand the link's URL back to the operator who asked
+for it, because this deployment has no mail transport configured and a link
+nobody can copy is a link nobody can send. `IssuedLink` records the lifetime
+that reversal assumes: the plaintext exists for one response and is "never
+stored, audited, logged, queued or put into a redirect of its own".
+
+It was stored. Both screens handed the URL over by flashing it into the
+session, and `SESSION_DRIVER` here is `database`:
+
+```php
+session()->flash('issued_link', ['url' => $link->url, ...]);
+```
+
+On the **customer-creation** path that flash had to outlive a redirect —
+`save()` flashed, then redirected to the business page, which rendered the
+panel — so the URL was written into a `sessions` row and stayed there until the
+operator's next request consumed it.
+
+This was verified by observation rather than inference, against an isolated
+database with `SESSION_DRIVER=database` and `SESSION_ENCRYPT=false`, driving
+both real screens over HTTP with session middleware enabled:
+
+- Holding the redirect, the `sessions` row carried `issued_link.url`, 80
+  characters including the 43-character single-use token.
+- Abandoning the redirect — the tab closed, the connection lost, the operator
+  who never arrives — left it there, still present with no further request
+  made. Nothing else consumes a flash, so it would have stayed until the
+  session was rewritten or garbage-collected, up to `SESSION_LIFETIME`.
+
+A literal `LIKE '%/external/forms/%'` search of the `payload` column found
+nothing in either state, which is how it went unnoticed: the payload is JSON
+inside base64, and `json_encode` escapes the slashes, so the route never
+appears in the stored text as written.
+
+The **Forms tab** path did not persist it. That screen renders the panel in the
+very response that issues the link, so the flash was written and read inside
+one request and was gone before the session was saved. It was correct, but only
+incidentally — by Livewire's flash handling in an update response, not by
+anything the code asked for.
+
+### Decision
+
+**A link is rendered by the response that issues it, and that response does not
+redirect.** The redirect was the whole reason a store was needed: there is
+nowhere to carry a URL across one except somewhere that outlives the response,
+and every such place outlives it by too much. Creating a customer now shows the
+link panel on the screen the operator is already on, with a link to the new
+business record to follow once they have copied it. Editing a customer, and
+creating one that got no link, still redirect — with nothing to hand over there
+is nothing to stay for.
+
+**The URL is held in a protected property for the duration of that one
+request** — `App\Livewire\Concerns\HandsOverIssuedLink`, used by both screens so
+there is one implementation of the rule. Not a session flash, which is a write
+to a store. Not a public Livewire property either: Livewire serialises public
+properties into the component snapshot and sends them to the browser on every
+subsequent update, which would keep a single-use token travelling for as long
+as the page stayed open. Protected properties are not serialised and do not
+survive the request, which is exactly the lifetime the plaintext should have.
+
+**The business page no longer renders an issued-link panel at all.** It was the
+redirect's destination and the only reason the flash existed.
+
+Nothing else changed: fourteen-day expiry, single use, revocation of the
+previous link on reissue, the audit entry, and email delivery where a transport
+is configured are all untouched, and `IssuedLinkHandoverTest` pins each of them
+alongside the handover itself.
+
+**No session configuration was changed.** Encrypting sessions, shortening their
+lifetime or moving the driver would each be a site-wide change made for one
+feature, and none of them makes storing a capability correct — an encrypted
+store is still a store.
+
+### Consequences
+
+Copying a link is still one action, and the operator now sees it before they
+navigate rather than on a page they are redirected to, where a refresh made it
+vanish. Refreshing either screen issues nothing, revokes nothing, and does not
+show the link again, which is the behaviour a single-use token requires:
+`IssuedLinkHandoverTest` asserts all three, and that a link copied before three
+refreshes still opens the questionnaire signed out.
+
+The regression test fails against the old handover with the defect named —
+*"A form link reached the session store. Offending keys: issued_link.url"* —
+and it decodes the payload rather than searching the column, so the escaping
+that hid this cannot hide it again.
+
+**One thing this decision does not address, found while verifying it.** On
+redemption, the *recipient's own* session row carries the form URL under
+`_previous.url`, Laravel's record of the last page visited, which `StartSession`
+writes for every route in the `web` group. That is the token holder's own
+session, holding a link already in their address bar and history, so it is a
+different question from staff handover and is deliberately out of this ADR's
+scope. It is worth answering separately, because it puts live plaintext tokens
+of in-flight links in the `sessions` table and so undoes, for their lifetime,
+the hashing that `access_grants` exists to provide.
+
+---
+
+## ADR-022: The framework must not record a capability URL as a previous page
+
+**Status:** Accepted
+**Date:** 2026-12-21
+
+### Context
+
+ADR-021 stopped the *staff* side of a form link reaching session storage.
+Verifying it surfaced the other side of the same problem, in the recipient's
+own session rather than the operator's.
+
+`Illuminate\Session\Middleware\StartSession::storeCurrentUrl()` records
+`$request->fullUrl()` under `_previous.url` for every GET that resolves to a
+route, so that `back()` and the post-login intended redirect have somewhere to
+go. For `/external/forms/{token}` that URL **is** the credential: the path
+carries the plaintext single-use token, and `SESSION_DRIVER` here is
+`database`. A participant opening their own link therefore wrote a live token
+into a `sessions` row.
+
+Observed in an isolated database with `SESSION_DRIVER=database` and
+`SESSION_ENCRYPT=false`, driving the real routes:
+
+```
+row 0: user_id=1    keys=[_token _previous _flash login_web_<hash>]  route_at=[]
+row 1: user_id=null keys=[_token _previous _flash]                   route_at=[_previous.url (len 80)]
+```
+
+Row 1 is the recipient's. Eighty characters, the forty-three-character token
+among them. As with ADR-021 a `LIKE '%/external/forms/%'` against the column
+finds nothing, because the payload is JSON inside base64 and `json_encode`
+escapes the slashes.
+
+This matters because `access_grants` stores only a SHA-256 hash of the token,
+precisely so that database access does not yield working links. A row carrying
+the plaintext undoes that for every link currently being filled in. It is a
+narrower exposure than the staff one — it is the token holder's own session,
+holding a link already in their address bar and history — but it is the same
+class of mistake and it is in the same table.
+
+### Decision
+
+**The write is prevented where it happens, scoped by route.**
+`App\Http\Middleware\StartSessionWithoutCapabilityUrls` extends the framework's
+`StartSession` and overrides `storeCurrentUrl()`: for the two routes named in
+its `CAPABILITY_ROUTES` constant it does not record the URL, and for every
+other route it calls the parent unchanged.
+
+It has to be done there rather than in a middleware appended to the route
+group, because of where the write sits in the request:
+
+```php
+$response = $next($request);     // every route middleware has now finished
+$this->storeCurrentUrl(...);     // the write
+$this->addCookieToResponse($response, $session);
+$this->saveSession($request);    // persisted here
+```
+
+Nothing a route can attach runs between those last two lines, so anything that
+cleared `_previous.url` from inside the pipeline would be overwritten a moment
+later. The replacement is registered for the `web` group in
+`bootstrap/app.php`; the *scoping* is the override's own route check, which is
+asserted by name so that renaming the prefix cannot silently reopen it.
+
+It also **clears** an existing grant-bearing previous URL when it sees one, so
+a session that already carries one stops carrying it at its next request rather
+than at its expiry. No production sessions were purged.
+
+**Skipping the write is safe on this surface**, which was checked path by path
+rather than assumed. `_previous.url` has two consumers — `back()` and the
+intended-URL redirect — and the external form uses neither:
+`ExternalFormController` contains no `back()`, no `url()->previous()` and no
+`validate()`; a missing required answer returns the rendered form directly
+rather than redirecting; the save path redirects to a named route it builds
+from the token it was handed; and a recipient never logs in, so there is no
+intended URL. The framework already skips this write for AJAX, prefetch and
+precognitive requests, so a GET that leaves the previous URL alone is an
+ordinary state for the application to be in.
+
+**Sessions and CSRF are untouched.** The session still starts, still persists
+and still carries the token the form's POST is checked against. Only one
+attribute is withheld, on two routes.
+
+### Consequences
+
+No configuration change is needed to deploy this: it is code, and it applies
+wherever the application runs, on any session driver.
+
+The public health check keeps the framework's behaviour, and should: ADR-020
+makes its URL an *address* rather than a capability, so there is nothing in it
+to withhold. `ExternalFormSessionExposureTest` asserts that, asserts that an
+ordinary authenticated route still records its previous URL, and checks the
+recipient's session after the first GET, a save and its redirect, a resume, a
+refused submission, a successful submission, a spent link and an unknown token.
+It decodes the payload rather than searching the column, inspects every
+persisted field rather than one known key, asserts that a row exists at all so
+it cannot pass vacuously, and checks the session state the request finished
+with as well as the row — because Laravel's test client does not keep one
+session id across every request, so a row scan alone can inspect a stale row.
+Six of its eleven tests fail against the unfixed code.
+
+One thing deliberately left alone: hosting access logs. A web server that logs
+request paths logs these URLs too. That is a real exposure and a separate
+surface, with its own owner and its own fix, and nothing in this decision
+should be read as a claim about it. The claim here is about application session
+storage only.
+
+---
+
+## ADR-023: A visitor report is drafted by a model, settled by a person, and rendered from figures the model never saw
+
+**Status:** Accepted
+**Date:** 2026-12-21
+
+### Context
+
+ADR-019 and ADR-020 end at a scored, immutable assessment and three internal
+screens. The remaining ask is the part a consultant actually carries into a
+meeting: a written interpretation of those scores, reviewed by someone, as a
+PDF and a PowerPoint.
+
+Three things made this awkward to bolt onto what already existed.
+
+**`ai_generations` cannot hold it.** That table requires a customer and a
+requesting user. A visitor has neither, and ADR-019's whole point is that
+inventing one is the mistake this module exists not to make. The same applies
+to `report_artifacts`, which carries customer `ReportScope` ownership.
+
+**The model must not be the source of any number.** CLAUDE.md's AI rule 2 is
+not a style preference here: the scores are the client's own workbook formulas,
+already computed deterministically, and a report that quietly re-derived them
+in prose would be wrong in a way nobody would notice until a meeting.
+
+**Two files must say the same thing.** A PDF and a deck rendered independently
+from the same database will drift the moment either is edited.
+
+### Decision
+
+**Three tables of its own.** `visitor_report_versions`,
+`visitor_report_approvals` and `visitor_report_artifacts`. A version belongs to
+an assessment and to the instrument version that was answered; it carries no
+`customer_id`, no `enrollment_id` and no `access_grant_id`, and its
+`requested_by` is nullable because an automatic draft has no staff member to
+credit. `VisitorReportService` accepts no `Customer`, `Enrollment` or
+`AccessGrant` — the signature is the guarantee, exactly as it is for
+`VisitorAssessmentService`.
+
+**The figures are snapshotted onto the version before the provider is called,
+and both exports read that snapshot.** `VisitorReportFigures` is assembled from
+the stored scores, not recomputed, written into an immutable `figures` column
+(the model throws on any attempt to change it), and handed to
+`VisitorReportPdf` and `VisitorReportPptx` alike. The two files agree because
+there is one set of numbers, not two renderings of a query. Formatting that
+both files do — the readable assessment date, for instance — lives on the
+figures for the same reason.
+
+**The model is asked for prose and nothing else.** `VisitorReportPrompt`'s
+schema contains no `integer` and no `number` field anywhere: an executive
+summary, findings and actions per department, a sentence per stage, and
+consultation questions. A test asserts the absence, because a numeric field
+added later would be the whole failure mode reintroduced quietly.
+
+**Every finding must cite questions, and the citations are checked.**
+`VisitorReportValidator` runs the schema, then cross-checks that each of the
+seven departments and five stages appears exactly once, and that every
+`question_refs` entry parses, exists in *this* instrument version, and belongs
+to the department it was cited under. It also refuses output carrying a
+currency amount, an ROI or payback claim, an industry benchmark, a percentile
+or a peer-group comparison — the five things the brief forbids and a model will
+otherwise supply unprompted. A violation fails the draft; it does not get
+edited into shape.
+
+**References are positions, never ids.** A question is `Q7` because it is the
+seventh question of the published version. No primary key, no token and no
+identifying field reaches the provider: not the visitor's name, the company
+name, the email, the mobile, the city, or the submitting IP. The non-identifying
+profile that does go — industry, turnover range, employee count, years in
+operation — goes inside a block the instructions name as data. The business
+name is joined to the report locally, at render time.
+
+**Two failure classes, handled differently.** A transport failure escapes
+`fulfil()` so the queue retries it while the row stays `pending`; the job's
+`failed()` hook settles it as `failed` once the attempts are spent. A refusal,
+an unconfigured provider or output that fails validation settles immediately,
+because retrying those changes nothing. Either way the assessment, its answers
+and its scores are untouched, and authorized staff can ask for another version.
+
+**Drafting is queued after the transaction commits.**
+`VisitorAssessmentRecorded` implements `ShouldDispatchAfterCommit`, so a
+rolled-back submission queues nothing, and the visitor sees the existing
+confirmation whatever the provider is doing. A listener, rather than a call in
+the controller, so every recording path drafts.
+
+**Duplicates are prevented by a UNIQUE index**, as they are on the public form:
+`idempotency_key` is derived from the assessment for an automatic draft and
+from the assessment plus the next version number for a manual one, the write
+catches `UniqueConstraintViolationException` and returns the winner, and
+`fulfil()` refuses any version that is not `pending`. A double-click, a retried
+POST and a redelivered job all converge on one row.
+
+**Existing assessments are not touched by deployment.** The migrations create
+three tables and do nothing else — asserted by a test that reads them — so
+nothing historical is sent anywhere when they run. A historical assessment gets
+a report when an authorized person presses Generate on its detail screen, and
+that request is recorded as `staff`-initiated against them.
+
+**The no-self-approval rule is enforced three times over.**
+`VisitorReportVersionPolicy::approve()` refuses a decider who requested the
+version; `VisitorReportApprovalService` checks it again; and
+`VisitorReportApproval` refuses the row on `creating`. `approve` is already in
+`authorization.guarded_abilities`, so `Gate::before` does not reach it and a
+Super Admin is bound by it too — a test asserts precisely that.
+
+**Export and download are separate permissions.** Producing a file asks
+`reports.export`; fetching one that already exists asks `reports.view`. Staff
+hold the second and not the first, which is the existing data-exfiltration
+boundary and not a new one. Downloads are authenticated, authorized on the
+record, private (`no-store`, `nosniff`, `attachment`), checksum-verified on the
+way out, and audited. A visitor is told what they were always told: that their
+assessment was submitted.
+
+**Neither export adds a PHP extension.** The PDF extends the existing
+dependency-free `SimplePdfDocument`; the `.pptx` is written by
+`ZipPackage`, a deterministic PKZIP writer that deflates with `gzdeflate` where
+zlib is present and stores the entry where it is not. `ext-zip` and `ext-gd`
+are **not** required, which is what makes this deployable on the shared host
+the application already runs on. The only configuration a deployment adds is
+`OPENAI_API_KEY` and, optionally, `OPENAI_MODEL`.
+
+### Consequences
+
+Pointing visitor reports at OpenAI does not move the customer-facing AI
+integration with it: `AppServiceProvider` resolves `AiProvider` from
+`ai.provider` for everything, and a contextual binding resolves it from
+`ai.visitor_reports.provider` for `VisitorReportService` alone. Two keys, two
+bindings, one seam.
+
+Two details of the OpenAI Responses API were checked against the published
+OpenAPI specification rather than recalled, and both would have been bugs. The
+`output_text` field is marked as supported in the Python and JavaScript SDKs
+only and does not appear in a raw HTTP response, so the text is walked out of
+`output[]`; and `store` defaults to **true**, retaining the response for at
+least thirty days, so the provider sends `store: false` unless configured
+otherwise. Strict mode's JSON-Schema subset could not be read when this was written, so
+the projection in `OpenAiResponsesProvider::strictSchema()` dropped the length
+and count keywords rather than guess. The guide has since been read (see the
+Phase 4 note below) and they are now sent.
+
+Version history is preserved rather than overwritten. Regenerating creates
+version *n+1* and leaves an approved version *n* approved and downloadable;
+every artifact and every filename names the version it belongs to. A decided
+version can never be reopened, and no version can be deleted, enforced on the
+model because `Gate::before` would otherwise hand a Super Admin the update.
+
+What a visitor report still does not do: it does not reach the visitor. There
+is no public link, no email attachment, and no score on the confirmation page.
+That is not an oversight to be fixed later without a decision — it is the
+boundary ADR-019 drew, and a lead-generation instrument that tells the lead its
+own answer has given away the consultation.
+
+### Phase 4 note: the strict subset, read rather than guessed
+
+`gpt-6.3-astra` was verified against OpenAI's own model catalogue: it is the
+current flagship, its page lists `v1/responses` as **Supported** and
+`structured_outputs` among its supported features, and the structured-output
+guide names it as the model to start new projects with. The request shape this
+code sends — `text: { format: { type: "json_schema", name, strict, schema } }` —
+is the shape that guide documents.
+
+The guide also settles what ADR-023 left open. The strict subset **does**
+support `minLength`, `maxLength`, `minItems` and `maxItems`; it requires
+`additionalProperties: false` and every property in `required` on every object;
+it refuses `allOf`, `not`, `dependentRequired`, `dependentSchemas`, `if`,
+`then` and `else`; and its limits are 5,000 properties, 10 levels of nesting,
+120,000 code points and 1,000 enum values.
+
+So `strictSchema()` now keeps the counts. That is not cosmetic: with them the
+provider itself holds the report to exactly seven departments and five stages,
+instead of returning six and leaving `VisitorReportValidator` to fail the draft
+after the tokens have been spent. `nullable` is still dropped — it is not in
+the subset, which spells a nullable field `type: ["x", "null"]`.
+
+One class of model still cannot take them: a **fine-tuned** model rejects the
+string and array constraints outright. Nothing here points at one, and they do
+not support this structured-output path anyway, but a schema bound for one
+would need the old projection back.
+
+What remains unverifiable from here is not the documentation but the account:
+whether a given API project can actually call `gpt-6.3-astra` depends on its
+usage tier and its billing, and no amount of reading settles it. That is one
+real request, and it is the owner's to make.

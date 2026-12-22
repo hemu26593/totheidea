@@ -53,6 +53,102 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | OpenAI transport
+    |--------------------------------------------------------------------------
+    |
+    | The Responses API. Field names in OpenAiResponsesProvider were read from
+    | OpenAI's own published specification rather than recalled; see that
+    | class's docblock for the three the specification settles and memory
+    | usually gets wrong.
+    |
+    | Credentials come from the environment and are never committed. An absent
+    | key is not an error at boot - it is an error at the moment a draft is
+    | attempted, which is where it can be recorded against the draft that
+    | failed and shown to an operator with a Retry button beside it.
+    |
+    */
+
+    'openai' => [
+        'api_key' => env('OPENAI_API_KEY'),
+        'base_url' => env('OPENAI_BASE_URL', 'https://api.openai.com/v1'),
+
+        // Optional account scoping. Sent only when set.
+        'organization' => env('OPENAI_ORGANIZATION'),
+        'project' => env('OPENAI_PROJECT'),
+
+        // The default model. It must be one the configured account can
+        // actually reach, which is why it is an environment variable rather
+        // than a constant: the right answer differs per account and changes
+        // faster than this file does.
+        'model' => env('OPENAI_MODEL', 'gpt-6.3-astra'),
+
+        // Includes reasoning tokens. The API's own minimum is 16; a visitor
+        // report is seven departments, five stages and a priority list, so the
+        // default is generous enough that a truncated answer is a signal
+        // something else is wrong.
+        'max_output_tokens' => (int) env('OPENAI_MAX_OUTPUT_TOKENS', 8192),
+
+        // Seconds. A web request never waits on this - drafting runs in a job -
+        // but an unbounded wait would still hold a worker forever.
+        'timeout' => (int) env('OPENAI_TIMEOUT', 120),
+
+        // The API defaults this to true, which has OpenAI retain the response
+        // for at least thirty days. This application has no use for the stored
+        // copy, so it opts out. Turn it on only with a reason.
+        'store' => (bool) env('OPENAI_STORE_RESPONSES', false),
+
+        // Strict structured output. The strict subset of JSON Schema is
+        // documented on a page rather than in the published specification, so
+        // this is a switch rather than an assumption: if a model rejects the
+        // projected schema, an operator can turn it off and SchemaValidator
+        // still refuses anything that does not conform.
+        'strict_schema' => (bool) env('OPENAI_STRICT_SCHEMA', true),
+
+        // Must match a-z, A-Z, 0-9, underscore or dash, at most 64 characters.
+        'schema_name' => env('OPENAI_SCHEMA_NAME', 'structured_output'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Visitor health-check reports (ADR-023)
+    |--------------------------------------------------------------------------
+    |
+    | A SEPARATE PROVIDER CHOICE, DELIBERATELY. The customer pipeline resolves
+    | AiProvider from 'provider' above and must keep working exactly as it did;
+    | the visitor module is a different instrument with a different prompt and
+    | a different approval trail, and tying the two to one setting would mean
+    | configuring OpenAI for visitor reports silently moved every customer
+    | form draft onto it as well.
+    |
+    | Both are resolved through the same factory, so neither can reach a driver
+    | the other cannot, and 'null' refuses loudly in both.
+    |
+    */
+
+    'visitor_reports' => [
+
+        'provider' => env('AI_VISITOR_REPORT_PROVIDER', 'openai'),
+
+        // Which queue a draft is dispatched to. Drafting is a slow external
+        // call and never blocks the public form (CLAUDE.md rule 11).
+        'queue' => env('AI_VISITOR_REPORT_QUEUE', env('AI_QUEUE', 'default')),
+
+        // How many times the worker may attempt one draft. A transport failure
+        // is worth repeating; a schema failure is not, and the job does not
+        // throw on one, so these attempts only ever cover the former.
+        'tries' => (int) env('AI_VISITOR_REPORT_TRIES', 3),
+
+        // Seconds between attempts, escalating.
+        'backoff' => [30, 120],
+
+        // Where rendered PDFs and PowerPoints are stored. A private disk: a
+        // visitor report aggregates a business's whole self-reported position,
+        // and 'public' would make every file reachable by a guessed URL.
+        'disk' => env('VISITOR_REPORTS_DISK', env('REPORTS_DISK', 'local')),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Context minimisation
     |--------------------------------------------------------------------------
     |

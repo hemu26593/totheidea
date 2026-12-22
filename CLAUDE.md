@@ -93,8 +93,11 @@ For every major feature:
 The repository contains the Laravel technical foundation, **authentication and
 role-based authorization** (ADR-007 … ADR-014), the **complete BMP domain layer**
 (all 42 tables, their models, services and policies), the **internal staff
-application UI** built on top of it, and the **external participant form
-surface** (ADR-015).
+application UI** built on top of it, the **external participant form
+surface** (ADR-015), the **visitor health-check domain** (ADR-019) and its
+**public form, QR code and internal leads screens** (ADR-020), and the
+**visitor health-check report** — drafted by a model, approved by a person and
+exported as a PDF and a PowerPoint (ADR-023).
 
 Programme entry is one action (ADR-016). Every customer here is already a
 confirmed customer, so creating one, entering the person we deal with and
@@ -113,12 +116,23 @@ add an onboarding or activation step, and do not reintroduce payment: this
 application tracks no payment information, and the column, trigger and config
 that once did are gone.
 
-External participation is two unauthenticated routes, `GET` and `POST`
-`/external/forms/{token}`, and nothing else. The token is the whole authority:
-it is re-validated from the database on every request, no customer, enrolment,
-form or submission id is accepted from the request, and `GET` consumes nothing
-while only submitting spends a use. This is a capability, not an account —
-there is still no customer login, password, guard, session or dashboard.
+The application has exactly **four** unauthenticated routes, and they are two
+different kinds of thing. Do not add a fifth without an ADR; four tests assert
+the exact list.
+
+External participation is `GET` and `POST` `/external/forms/{token}` (ADR-015).
+The token is the whole authority: it is re-validated from the database on every
+request, no customer, enrolment, form or submission id is accepted from the
+request, and `GET` consumes nothing while only submitting spends a use. This is
+a **capability**, not an account — there is still no customer login, password,
+guard, session or dashboard.
+
+The public health check is `GET` and `POST` `/health-check` (ADR-020). It is an
+**address**, not a capability: it carries no token, authorizes nothing, and
+accepts no identifier of any kind from the request. Anyone may open it, so it
+must never reveal that a business has answered before — no match, no earlier
+assessment, no score. Its QR code encodes the bare URL with no query string,
+which is what keeps printed material valid across questionnaire versions.
 
 The **Participant Business Analysis Questionnaire** (ADR-018) is the client's
 own instrument and real reference content, published by
@@ -134,10 +148,36 @@ instrument by authoring the next version, never by editing rows.
 `FormLinkService::issue()` returns the link's URL so the operator can copy it,
 which ADR-018 adopted deliberately in place of the earlier "never returned"
 rule: `MAIL_MAILER` is `log` by default here, and a link nobody can copy is a
-link nobody can send. The plaintext token still lives for one response only and
+link nobody can send. The plaintext token lives for one response only and
 reaches no row, no log and no job payload. `send()` is unchanged, and
 `deliveryIsConfigured()` treats `log` and `array` as what they are — not
 transports. Do not persist, log or re-display an issued URL.
+
+**A link is handed over by the response that issues it** (ADR-021), through
+`HandsOverIssuedLink` — a protected property, used by both screens. It was a
+session flash, and because `SESSION_DRIVER` is `database` the customer-creation
+path wrote a live single-use token into a `sessions` row to carry it across a
+redirect. So: never flash an issued URL, never make it a public Livewire
+property (Livewire sends those to the browser on every update), and never
+redirect from the response that issued one — a redirect forces the URL into a
+store, and every store outlives the response. The create screen deliberately
+stays put and offers a link to the business record instead. Checking for this
+means decoding the session payload: it is JSON inside base64, so `LIKE
+'%/external/forms/%'` against the column finds nothing even when the token is
+sitting in it.
+
+**A capability URL is never recorded as a previous page** (ADR-022).
+`StartSession::storeCurrentUrl()` writes every GET's full URL into the session
+as `_previous.url`, and `/external/forms/{token}` carries the plaintext token in
+its path, so a recipient opening their own link used to write a live token into
+a `sessions` row — undoing the hashing `access_grants` exists for.
+`StartSessionWithoutCapabilityUrls` replaces the framework's middleware in the
+web group and skips that one write for the routes in its `CAPABILITY_ROUTES`,
+deferring to the parent for everything else. It has to be done there: the write
+happens after the route pipeline has finished and just before the session is
+saved, so nothing a route attaches can undo it. Do not add a route to a URL
+that carries a secret without adding it to that constant, and do not "fix" this
+by turning off sessions or CSRF on those routes — both still apply.
 
 `questions.visible_when` now has exactly one evaluator, `QuestionVisibility`: a
 two-field rule, decoded and compared, never executed. A question whose
@@ -145,9 +185,104 @@ condition is unmet is not shown, is not an outstanding required answer, and has
 any stored answer cleared by `SubmissionService::pruneHiddenAnswers()`. Do not
 grow it into an expression language.
 
+The **Manufacturing Business Health Check 360°** (ADR-019) is a lead-generation
+instrument with its own tables — five from ADR-019, plus `visitor_match_reviews`
+from ADR-020 — published by `ManufacturingHealthCheckSeeder` from the canonical
+definition in `App\Domain\Visitors\ManufacturingHealthCheck`.
+A **visitor is not a customer**: answering it creates no customer, enrolment,
+batch assignment or access grant, no visitor table carries a `customer_id` or an
+`enrollment_id`, and `VisitorAssessmentService` accepts no `Customer`,
+`Enrollment`, `User` or `AccessGrant` — the signature is the guarantee. Do not
+reuse `form_submissions`, `ai_generations` or a customer form template for a
+visitor: each requires an owner that a visitor does not have, and inventing one
+is the thing this module exists not to do.
+
+Its scoring is deterministic application code and its three band sets are the
+client's own workbook formulas, so unlike the heat-map bands they are
+implemented rather than deferred. Scores are integers, bands are computed from
+those integers, and a percentage is derived for display only — never stored.
+Every question requires an integer 0–5, zero is a valid answer, a blank is a
+validation error, and nothing supplies a default. An assessment is never
+rewritten or deleted: that is enforced on the model, not only in the policy,
+because `Gate::before` would otherwise grant a Super Admin the update.
+
+Its three surfaces (ADR-020) each carry a rule that is easy to undo by accident:
+
+- **The public form is plain HTML, not Livewire.** A Livewire component is a set
+  of publicly invocable endpoints; a `<form method="POST">` is one. Do not
+  convert it, and do not expose a Livewire component to an anonymous caller.
+- **Idempotency is the UNIQUE index on `submission_token`**, not the disabled
+  Submit button. The server issues the token, the form carries it back,
+  `VisitorAssessmentService` checks it and also catches
+  `UniqueConstraintViolationException`, and the confirmation is rendered from
+  the POST so a reload re-posts the same token and writes nothing. Do not
+  replace this with a session guard, and do not redirect after submitting.
+- **A repeat is derived; a possible repeat is reviewed.** Same normalised
+  company and email is a fact `RepeatAssessmentResolver` computes on read and
+  never stores. Same company and mobile with a different email is a question
+  only a person can answer, and the answer is a row in `visitor_match_reviews`
+  written solely by `VisitorMatchReviewService`. Do not add a `status`,
+  `reviewed_at`, `is_duplicate` or `repeat_of_id` column to
+  `visitor_assessments`: the rows stay immutable, and `SchemaIntegrityTest`
+  asserts the absence.
+- **`VisitorIdentity` is an index of what the visitor typed, not a judgement
+  about it.** Lowercase company with non-alphanumerics stripped, lowercase
+  email, last ten digits of the mobile. Do not strip legal suffixes, undo
+  Gmail's dots or plus-addressing, or transliterate — a false merge of two
+  businesses is worse than a missed one when the output is a sales conversation.
+- **`visitors.view` reads, `visitors.review` writes.** Confirming or dismissing
+  a match is a write and needs its own permission. `Show::decide()` re-reads the
+  assessment, re-authorizes, and re-checks that the candidate is one the
+  resolver produced — a request body may not nominate an arbitrary pair.
+
 Livewire components are the whole UI layer. They call domain services and never
 reimplement a rule: a screen that computes a figure the domain does not compute
 is a bug, not a feature.
+
+The **visitor health-check report** (ADR-023) carries its own set:
+
+- **It has three tables of its own**, and must keep them. `ai_generations` and
+  `report_artifacts` each demand a customer and a requester a visitor does not
+  have, so neither can hold a visitor report. No visitor report table carries a
+  `customer_id`, an `enrollment_id` or an `access_grant_id`, and
+  `VisitorReportService` accepts no `Customer`, `Enrollment` or `AccessGrant`.
+- **The model is asked for prose and nothing else.** `VisitorReportPrompt`'s
+  schema contains no `integer` and no `number` field anywhere, and a test
+  asserts the absence. Every figure in both exports comes from the `figures`
+  column snapshotted onto the version before the provider was called — which is
+  immutable, enforced on the model. Do not add a numeric field to the schema,
+  and do not let an exporter compute one.
+- **The two files must agree**, because they are two renderings of one approved
+  version. Formatting that both perform — the readable assessment date, for
+  one — lives on `VisitorReportFigures`, not in either exporter. It did not
+  once, and the deck printed `2026-12-21` where the PDF printed `21 Dec 2026`.
+- **Nothing identifying leaves.** Not the visitor's name, the company name, the
+  email, the mobile, the city, the submitting IP or any database id. A question
+  is cited as `Q7` because it is the seventh question of the published version.
+  The business name is joined to the report locally, at render time.
+- **A transport failure retries; a refusal does not.** `fulfil()` lets the
+  transport exception escape so the queue retries while the row stays
+  `pending`; a refusal, an unconfigured provider or output that fails
+  validation settles immediately. Either way the answers and scores are
+  untouched.
+- **Idempotency is the UNIQUE index on `idempotency_key`**, plus `fulfil()`
+  refusing any version that is not `pending`. Not a session guard, not a
+  disabled button.
+- **No self-approval, three times over**: the policy, the service and the
+  `creating` guard on `VisitorReportApproval`. `approve` is in
+  `authorization.guarded_abilities` so a Super Admin is bound by it too.
+- **`reports.export` produces a file; `reports.view` fetches one that exists.**
+  Staff hold the second and not the first. Downloads are authenticated,
+  authorized on the record, private and audited. A visitor is told only that
+  their assessment was submitted.
+- **Neither export may add a PHP extension.** `ext-zip` and `ext-gd` are not
+  installed on the target host. The PDF extends `SimplePdfDocument`; the
+  `.pptx` is written by `ZipPackage`, which deflates where zlib is present and
+  stores the entry where it is not.
+- **Two providers, two configuration keys.** `ai.provider` binds `AiProvider`
+  for everything; a contextual binding resolves `ai.visitor_reports.provider`
+  for `VisitorReportService` alone. Pointing visitor reports at OpenAI must not
+  move the customer-facing integration with it.
 
 ### What is deliberately absent, and must stay absent
 
@@ -169,7 +304,10 @@ an answer to any of them:
   are categorical, no mapping has been defined for Stable / Growing / Scaling /
   Expansion Ready or Operator / Manager / Leader / Visionary, and no readiness
   figure is computed or displayed anywhere.
-
+- **Any visitor-facing result.** A visitor is told their assessment was
+  submitted and nothing more: no score, no band, no percentage, no PDF, and no
+  sign that the application recognised their company. The public form never
+  exposes a match or an earlier assessment.
 ### Livewire naming trap
 
 Livewire treats `hydrate{Property}`, `dehydrate{Property}`, `updating{Property}`

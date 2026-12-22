@@ -26,6 +26,17 @@ namespace App\Domain\Reporting\Pdf;
  * DETERMINISTIC: the same ReportData produces byte-identical output. There is
  * no creation timestamp, no producer string containing a version, and no
  * random object ids.
+ *
+ * COLOUR, FILLED RECTANGLES, ABSOLUTE PLACEMENT AND PAGE FOOTERS were added
+ * for the visitor health-check report (ADR-023), which has to be branded and
+ * paginated. They are CAPABILITIES, not changed behaviour: every one of them
+ * is opt-in, nothing is emitted unless a caller asks for it, and a document
+ * that uses none of them produces exactly the bytes it produced before - which
+ * the existing report tests assert. The alternative was a second PDF writer
+ * beside this one, and two implementations of the same thing is the
+ * duplication CLAUDE.md rule 14 forbids.
+ *
+ * It is still not a general PDF library and must still not grow into one.
  */
 class SimplePdfDocument
 {
@@ -46,6 +57,24 @@ class SimplePdfDocument
 
     private float $cursor;
 
+    /**
+     * Drawn at the foot of every page as it is closed. `{page}` and `{pages}`
+     * are substituted.
+     *
+     * Null by default, so a document that never calls footer() emits nothing
+     * extra and keeps its previous bytes exactly.
+     */
+    private ?string $footerTemplate = null;
+
+    /** @var array{0: float, 1: float, 2: float} */
+    private array $footerColour = [0.45, 0.45, 0.45];
+
+    /**
+     * Pages hold a placeholder until render() knows the total, because a
+     * footer reading "Page 3 of 7" cannot be written when page 3 is closed.
+     */
+    private const PAGE_COUNT_PLACEHOLDER = '#PAGECOUNT#';
+
     public function __construct()
     {
         $this->cursor = self::PAGE_HEIGHT - self::MARGIN;
@@ -59,14 +88,21 @@ class SimplePdfDocument
     /**
      * Write one line of text, breaking to a new page when the margin is
      * reached.
+     *
+     * @param  array{0: float, 1: float, 2: float}|null  $rgb  null leaves the default black
      */
-    public function text(string $value, float $size = 10.0, bool $bold = false, float $indent = 0.0): void
-    {
+    public function text(
+        string $value,
+        float $size = 10.0,
+        bool $bold = false,
+        float $indent = 0.0,
+        ?array $rgb = null,
+    ): void {
         if ($this->cursor - self::LINE_HEIGHT < self::MARGIN) {
             $this->breakPage();
         }
 
-        $this->current[] = sprintf(
+        $operators = sprintf(
             'BT /%s %s Tf %s %s Td (%s) Tj ET',
             $bold ? 'F2' : 'F1',
             $this->num($size),
@@ -74,6 +110,18 @@ class SimplePdfDocument
             $this->num($this->cursor),
             $this->escape($value),
         );
+
+        // No colour means no colour operator, so a document that never asks
+        // for one produces exactly the bytes it always did.
+        $this->current[] = $rgb === null
+            ? $operators
+            : sprintf(
+                'q %s %s %s rg %s Q',
+                $this->num($rgb[0]),
+                $this->num($rgb[1]),
+                $this->num($rgb[2]),
+                $operators,
+            );
 
         $this->cursor -= self::LINE_HEIGHT;
     }
@@ -112,22 +160,187 @@ class SimplePdfDocument
 
     /**
      * Wrap a long string to the usable width and write it as several lines.
+     *
+     * @param  float|null  $width  wrap to this width instead of the whole page - a column
+     * @param  array{0: float, 1: float, 2: float}|null  $rgb  null leaves the default black
      */
-    public function paragraph(string $value, float $size = 9.0, float $indent = 0.0): void
-    {
+    public function paragraph(
+        string $value,
+        float $size = 9.0,
+        float $indent = 0.0,
+        ?float $width = null,
+        ?array $rgb = null,
+        bool $bold = false,
+    ): void {
         $charWidth = $size * 0.5; // Helvetica averages close to half the point size.
-        $perLine = max(20, (int) floor(($this->usableWidth() - $indent) / $charWidth));
+        $available = ($width ?? $this->usableWidth()) - $indent;
+        $perLine = max(12, (int) floor($available / $charWidth));
 
         foreach (explode("\n", wordwrap($value, $perLine, "\n", true)) as $line) {
-            $this->text($line, $size, false, $indent);
+            $this->text($line, $size, $bold, $indent, $rgb);
+        }
+    }
+
+    /**
+     * Where the next line will be written, in points from the page's bottom.
+     */
+    public function cursor(): float
+    {
+        return $this->cursor;
+    }
+
+    public function pageWidth(): float
+    {
+        return self::PAGE_WIDTH;
+    }
+
+    public function pageHeight(): float
+    {
+        return self::PAGE_HEIGHT;
+    }
+
+    public function margin(): float
+    {
+        return self::MARGIN;
+    }
+
+    /**
+     * Move the cursor to an absolute height, without drawing.
+     *
+     * Used after a banner has been painted at a known position, so the body
+     * starts below it rather than wherever the banner's own text happened to
+     * leave the cursor.
+     */
+    public function moveTo(float $y): void
+    {
+        $this->cursor = $y;
+    }
+
+    /**
+     * Reserve vertical space, breaking the page first if it will not fit.
+     *
+     * A heading followed by its first row is the case this exists for: without
+     * it, a department heading lands at the foot of a page and its findings
+     * start on the next one.
+     */
+    public function keepTogether(float $points): void
+    {
+        if ($this->cursor - $points < self::MARGIN) {
+            $this->breakPage();
+        }
+    }
+
+    /**
+     * A filled rectangle, in absolute page coordinates.
+     *
+     * Wrapped in q/Q so the fill colour cannot leak into whatever is drawn
+     * next - a leaked non-stroking colour would silently repaint every later
+     * glyph on the page.
+     *
+     * @param  array{0: float, 1: float, 2: float}  $rgb
+     */
+    public function rect(float $x, float $y, float $width, float $height, array $rgb): void
+    {
+        $this->current[] = sprintf(
+            'q %s %s %s rg %s %s %s %s re f Q',
+            $this->num($rgb[0]),
+            $this->num($rgb[1]),
+            $this->num($rgb[2]),
+            $this->num($x),
+            $this->num($y),
+            $this->num($width),
+            $this->num($height),
+        );
+    }
+
+    /**
+     * Text at an absolute position, with no cursor movement and no page break.
+     *
+     * The escape hatch banners and footers need: both draw relative to the
+     * page rather than to the flow, and a footer in particular is drawn while
+     * the page is being closed, where moving the cursor would recurse.
+     *
+     * @param  array{0: float, 1: float, 2: float}|null  $rgb  null leaves the default black
+     */
+    public function textAt(
+        string $value,
+        float $x,
+        float $y,
+        float $size = 10.0,
+        bool $bold = false,
+        ?array $rgb = null,
+    ): void {
+        $operators = sprintf(
+            'BT /%s %s Tf %s %s Td (%s) Tj ET',
+            $bold ? 'F2' : 'F1',
+            $this->num($size),
+            $this->num($x),
+            $this->num($y),
+            $this->escape($value),
+        );
+
+        $this->current[] = $rgb === null
+            ? $operators
+            : sprintf(
+                'q %s %s %s rg %s Q',
+                $this->num($rgb[0]),
+                $this->num($rgb[1]),
+                $this->num($rgb[2]),
+                $operators,
+            );
+    }
+
+    /**
+     * Draw a footer on every page from here on.
+     *
+     * `{page}` and `{pages}` are substituted. The total is not known when a
+     * page is closed, so it is written as a placeholder and resolved in
+     * render() - which is the only point at which the count is final.
+     *
+     * @param  array{0: float, 1: float, 2: float}|null  $rgb
+     */
+    public function footer(string $template, ?array $rgb = null): void
+    {
+        $this->footerTemplate = $template;
+
+        if ($rgb !== null) {
+            $this->footerColour = $rgb;
         }
     }
 
     public function breakPage(): void
     {
+        $this->drawFooter(count($this->pages) + 1);
+
         $this->pages[] = implode("\n", $this->current);
         $this->current = [];
         $this->cursor = self::PAGE_HEIGHT - self::MARGIN;
+    }
+
+    /**
+     * The footer for the page being closed.
+     *
+     * Absolute placement, so it cannot move the cursor or trigger the page
+     * break it is already inside.
+     */
+    private function drawFooter(int $pageNumber): void
+    {
+        if ($this->footerTemplate === null) {
+            return;
+        }
+
+        $this->textAt(
+            value: str_replace(
+                ['{page}', '{pages}'],
+                [(string) $pageNumber, self::PAGE_COUNT_PLACEHOLDER],
+                $this->footerTemplate,
+            ),
+            x: self::MARGIN,
+            y: self::MARGIN / 2,
+            size: 8.0,
+            bold: false,
+            rgb: $this->footerColour,
+        );
     }
 
     /**
@@ -144,6 +357,20 @@ class SimplePdfDocument
         }
 
         $pageCount = count($this->pages);
+
+        // Resolve "{pages}" NOW, before any /Length is computed. Substituting
+        // afterwards would leave every content stream declaring a length that
+        // no longer matches its bytes, and a reader would reject the file.
+        if ($this->footerTemplate !== null) {
+            $this->pages = array_map(
+                static fn (string $stream): string => str_replace(
+                    self::PAGE_COUNT_PLACEHOLDER,
+                    (string) $pageCount,
+                    $stream,
+                ),
+                $this->pages,
+            );
+        }
 
         // Object layout, fixed so ids never depend on content:
         //   1 catalog · 2 pages · 3 F1 · 4 F2 · then page/content pairs.

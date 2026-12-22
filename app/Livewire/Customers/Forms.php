@@ -8,6 +8,7 @@ use App\Domain\Access\FormLinkService;
 use App\Domain\Forms\FormPublishingService;
 use App\Domain\Forms\SubmissionService;
 use App\Livewire\Concerns\AuthorizesCustomerWorkspace;
+use App\Livewire\Concerns\HandsOverIssuedLink;
 use App\Livewire\Concerns\ReportsDomainFailures;
 use App\Models\AccessGrant;
 use App\Models\Customer;
@@ -38,6 +39,7 @@ use Livewire\Component;
 class Forms extends Component
 {
     use AuthorizesCustomerWorkspace;
+    use HandsOverIssuedLink;
     use ReportsDomainFailures;
 
     public bool $starting = false;
@@ -145,16 +147,12 @@ class Forms extends Component
             return;
         }
 
-        // Flashed, not a property: a component property would be sent back to
-        // the browser on every subsequent update, which is a longer life than
-        // a one-time token should have.
-        session()->flash('issued_link', [
-            'url' => $link->url,
-            'form' => (string) $template->name,
-            'contact' => (string) ($link->contact?->email ?? ''),
-            'expires_at' => $link->expiresAt()?->format('d M Y'),
-            'delivered' => false,
-        ]);
+        // Held for this response only - not a public property, which Livewire
+        // would send back to the browser on every subsequent update, and not a
+        // session flash, which is a write to the session store (see
+        // HandsOverIssuedLink). This response renders the panel itself, so
+        // nothing has to survive it.
+        $this->handOver($link, (string) $template->name);
 
         session()->flash('status', 'A fresh link was issued. Copy it below — any previous link for this form no longer works.');
     }
@@ -203,6 +201,7 @@ class Forms extends Component
             // only when there is something to send with; otherwise the honest
             // action is to hand the operator the link.
             'canEmail' => app(FormLinkService::class)->deliveryIsConfigured(),
+            'issuedLink' => $this->issuedLinkForView(),
         ])->layout('components.layouts.app', ['title' => $customer->name.' — Forms']);
     }
 

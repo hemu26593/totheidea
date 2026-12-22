@@ -131,6 +131,20 @@ return [
             'access_grants.revoke',
         ],
 
+        'Visitors and leads' => [
+            // The Manufacturing Business Health Check 360°. A visitor is a
+            // lead, not a customer (ADR-019), so this is its own permission
+            // rather than a reading of customers.view: somebody may be
+            // entitled to see participants without being entitled to see the
+            // commercial pipeline, and the reverse.
+            'visitors.view',
+            // Ruling on whether two leads are the same business (ADR-020).
+            // SEPARATE FROM READING, because it is a write: the verdict is what
+            // the next person to open the lead will treat as settled. It does
+            // not permit editing an assessment - nothing does.
+            'visitors.review',
+        ],
+
         'Documents and notes' => [
             'documents.manage',
             'notes.manage',
@@ -156,6 +170,14 @@ return [
 
         'AI' => [
             'ai.forms.generate',
+            // THE APPROVAL PERMISSION FOR EVERY KIND OF AI OUTPUT, not only
+            // form drafts. The name is historical - form drafting was the only
+            // AI artifact when it was introduced - and it now also governs
+            // signing off a visitor health-check report (ADR-023). It is
+            // deliberately NOT split into a second, parallel permission: the
+            // act is identical, the same two roles would hold both, and
+            // "whoever generated an artifact cannot approve it" (ADR-014) is
+            // one rule that belongs in one place.
             'ai.forms.approve',
             'ai.analysis.generate',
             'ai.analysis.view',
@@ -239,6 +261,9 @@ return [
             'access_grants.issue',
             'access_grants.revoke',
 
+            'visitors.view',
+            'visitors.review',
+
             'documents.manage',
             'notes.manage',
             'notes.view_internal',
@@ -311,6 +336,13 @@ return [
 
             'access_grants.issue',
             'access_grants.revoke',
+
+            // Staff runs the consultation a health check leads to, so it
+            // reads leads, and rules on whether a lead is the same business as
+            // an earlier one - they are the people who recognise the company.
+            // Export stays behind reports.export, which Staff does not hold.
+            'visitors.view',
+            'visitors.review',
 
             'documents.manage',
             'notes.manage',

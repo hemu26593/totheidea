@@ -551,10 +551,19 @@ class ExternalFormAccessTest extends TestCase
             $unprotected[] = $route->methods()[0].' '.$uri;
         }
 
-        // Exactly the two external routes, and nothing else has slipped out of
-        // the authenticated area alongside them.
+        // Exactly the two external routes plus the public health check, and
+        // nothing else has slipped out of the authenticated area alongside
+        // them. The two kinds are not the same thing: external/forms/{token}
+        // is a CAPABILITY that names one enrolment and expires, while
+        // /health-check is an ADDRESS that names nobody and authorises nothing
+        // because there is nothing behind it to reach (ADR-020).
         $this->assertSame(
-            ['GET external/forms/{token}', 'POST external/forms/{token}'],
+            [
+                'GET external/forms/{token}',
+                'POST external/forms/{token}',
+                'GET health-check',
+                'POST health-check',
+            ],
             $unprotected,
         );
     }

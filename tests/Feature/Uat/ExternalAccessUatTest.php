@@ -85,13 +85,36 @@ class ExternalAccessUatTest extends TestCase
             $unprotected[] = $route->methods()[0].' '.$uri;
         }
 
-        // The external participant surface, and nothing else. A route that
-        // appears here without redeeming an AccessGrant is a way into customer
-        // data with no capability behind it.
+        // The external participant surface and the public health check, and
+        // nothing else. A route that appears here without redeeming an
+        // AccessGrant is a way into customer data with no capability behind it
+        // - UNLESS it reaches no customer data at all, which is the whole
+        // basis on which the health check is allowed to be public (ADR-020).
+        // That is asserted below rather than assumed.
         $this->assertSame(
-            ['GET external/forms/{token}', 'POST external/forms/{token}'],
+            [
+                'GET external/forms/{token}',
+                'POST external/forms/{token}',
+                'GET health-check',
+                'POST health-check',
+            ],
             $unprotected,
         );
+
+        // The public health check names no customer-owned type anywhere in its
+        // controller: there is nothing for it to reach, which is why it needs
+        // no capability to reach it with.
+        $controller = (string) file_get_contents(
+            dirname(__DIR__, 3).'/app/Http/Controllers/Visitors/HealthCheckController.php'
+        );
+
+        foreach (['Customer', 'Enrollment', 'AccessGrant', 'FormSubmission'] as $owned) {
+            $this->assertStringNotContainsString(
+                $owned.'::',
+                $controller,
+                "The public health check must not reach {$owned}.",
+            );
+        }
     }
 
     #[Test]

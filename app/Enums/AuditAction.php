@@ -109,6 +109,44 @@ enum AuditAction: string
     case AiApproved = 'ai.approved';
     case AiRejected = 'ai.rejected';
 
+    // Visitors and leads (ADR-019, ADR-020)
+    //
+    // A visitor assessment arrives on a public URL with no user behind it, so
+    // its entry is an ActorSource::System write - the only kind of write in
+    // this application that is neither an internal user nor an access grant.
+    // It is recorded because an unauthenticated write path with no trail is a
+    // blind spot, exactly as access_grant.denied is.
+    case VisitorAssessmentRecorded = 'visitor_assessment.recorded';
+    // A staff verdict on whether two leads are the same business. Recorded
+    // because it is a judgement that changes how a lead is read, and because
+    // changing one's mind later should show as a change rather than replace
+    // the earlier conclusion silently.
+    case VisitorMatchReviewed = 'visitor_match.reviewed';
+
+    // Visitor health-check reports (ADR-023)
+    //
+    // A draft queued automatically by a public submission has no actor at all,
+    // so its entry is another ActorSource::System write - the audit trail is
+    // where "nobody asked for this, the form did" is recorded, and inventing a
+    // requester to avoid a null would be a lie that later reads as a named
+    // person having commissioned it.
+    case VisitorReportRequested = 'visitor_report.requested';
+    // The provider answered and the answer validated. Separate from
+    // `requested` because the gap between them is where an outage lives.
+    case VisitorReportDrafted = 'visitor_report.drafted';
+    // The provider refused, could not be reached, or answered unusably.
+    // Recorded because a failure is provenance too, and because repeated
+    // failures are a pattern worth being able to see.
+    case VisitorReportFailed = 'visitor_report.failed';
+    case VisitorReportApproved = 'visitor_report.approved';
+    case VisitorReportRejected = 'visitor_report.rejected';
+    // A rendered file was produced. Export is a data-exfiltration boundary,
+    // so it is recorded with the checksum of exactly which bytes were made.
+    case VisitorReportExported = 'visitor_report.exported';
+    // Somebody read a stored report back. Recorded separately from the export
+    // because handing a file to a person is a different act from making it.
+    case VisitorReportDownloaded = 'visitor_report.downloaded';
+
     public function label(): string
     {
         return match ($this) {
@@ -164,6 +202,15 @@ enum AuditAction: string
             self::AiGenerated => 'AI generation created',
             self::AiApproved => 'AI generation approved',
             self::AiRejected => 'AI generation rejected',
+            self::VisitorAssessmentRecorded => 'Health check submitted by a visitor',
+            self::VisitorMatchReviewed => 'Possible repeat assessment reviewed',
+            self::VisitorReportRequested => 'Visitor report draft requested',
+            self::VisitorReportDrafted => 'Visitor report drafted',
+            self::VisitorReportFailed => 'Visitor report drafting failed',
+            self::VisitorReportApproved => 'Visitor report approved',
+            self::VisitorReportRejected => 'Visitor report rejected',
+            self::VisitorReportExported => 'Visitor report file produced',
+            self::VisitorReportDownloaded => 'Visitor report downloaded',
         };
     }
 

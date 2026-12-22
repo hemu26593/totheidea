@@ -192,19 +192,92 @@ class DomainVocabularyTest extends TestCase
     }
 
     #[Test]
-    public function exactly_fifteen_domain_enums_exist(): void
+    public function the_enum_vocabulary_is_exactly_what_has_been_specified(): void
     {
-        // Fifteen domain enums, plus UserRole and AuditAction from Step 2.
-        // A sixteenth means vocabulary was reified that Step 3B deliberately
-        // did not model - see the two guard tests above.
+        // NAMED rather than counted, which is what the count was standing in
+        // for: a guard against vocabulary being reified that the requirements
+        // deliberately did not model - see the two guard tests above.
         //
         // The four AI enums are all Step 3B vocabulary: three are the status
         // and decision sets the frozen schema states for tables 40-42, and
         // AiPurpose is the `purpose` column's stated values. None invents a
         // concept the specification does not name.
-        $files = glob(dirname(__DIR__, 3).'/app/Enums/*.php');
+        //
+        // The four health check enums belong to the visitor module (ADR-019),
+        // not to the BMP vocabulary. Each is transcribed from the client's own
+        // source files: the seven departments from the Question Bank, and the
+        // three banding sets from the workbook's Dashboard formulas. The five
+        // stages are NOT among them - the visitor module reuses
+        // ProductivityStage rather than declaring a second copy of it, and
+        // ADR-023's report vocabulary reuses AiApprovalDecision for the same
+        // reason.
+        $bmp = [
+            'ActorSource.php',
+            'AiApprovalDecision.php',
+            'AiGenerationStatus.php',
+            'AiPromptStatus.php',
+            'AiPurpose.php',
+            'AuditAction.php',
+            'BehaviourDimension.php',
+            'BusinessFunction.php',
+            'DueClassification.php',
+            'FundPlanSection.php',
+            'GrantAbility.php',
+            'NotificationChannel.php',
+            'PlanningType.php',
+            'ProductivityStage.php',
+            'QuestionType.php',
+            'ScoringCategory.php',
+            'UserRole.php',
+        ];
 
-        $this->assertCount(17, $files, 'Expected 15 domain enums plus UserRole and AuditAction.');
+        $visitors = [
+            'DepartmentPriority.php',
+            'HealthBand.php',
+            'HealthCheckDepartment.php',
+            'StageInterpretation.php',
+            // ADR-020. What a person concluded about a possible repeat. Two
+            // cases and no third: "nobody has looked yet" is the absence of a
+            // review row, not a decision.
+            'VisitorMatchDecision.php',
+            // ADR-023. How a draft came to be asked for, and where it has got
+            // to. The DECISION on a draft is not among them: a visitor report
+            // reuses AiApprovalDecision, because approved-or-rejected is one
+            // vocabulary and splitting it would make two places to change.
+            'VisitorReportInitiation.php',
+            'VisitorReportStatus.php',
+        ];
+
+        $files = array_map('basename', glob(dirname(__DIR__, 3).'/app/Enums/*.php'));
+        sort($files);
+
+        $expected = array_merge($bmp, $visitors);
+        sort($expected);
+
+        $this->assertSame($expected, $files, 'An unlisted enum means vocabulary was reified without a decision behind it.');
+
+        $this->assertCount(17, $bmp, 'The BMP vocabulary is 15 domain enums plus UserRole and AuditAction.');
+        $this->assertCount(
+            7,
+            $visitors,
+            'The visitor module declares seven enums and reuses ProductivityStage and AiApprovalDecision.',
+        );
+    }
+
+    #[Test]
+    public function the_visitor_module_reuses_the_five_stages_rather_than_redeclaring_them(): void
+    {
+        // A second stage enum would be two vocabularies for one idea, and the
+        // health check's stage totals aggregate across the same five stages
+        // the BMP productivity model names.
+        $files = array_map('basename', glob(dirname(__DIR__, 3).'/app/Enums/*.php'));
+
+        $this->assertNotContains('HealthCheckStage.php', $files);
+        $this->assertNotContains('ManagementStage.php', $files);
+        $this->assertSame(
+            ['Planning', 'Enabling', 'Execution', 'Monitoring', 'Controlling'],
+            ProductivityStage::values(),
+        );
     }
 
     #[Test]

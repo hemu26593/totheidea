@@ -40,7 +40,12 @@ return [
             'connection' => env('DB_QUEUE_CONNECTION'),
             'table' => env('DB_QUEUE_TABLE', 'jobs'),
             'queue' => env('DB_QUEUE', 'default'),
-            'retry_after' => (int) env('DB_QUEUE_RETRY_AFTER', 90),
+            // 300, not the skeleton's 90. This must exceed the longest job's
+            // timeout or the queue hands a job that is STILL RUNNING to a second
+            // worker. DraftVisitorReportJob allows the provider 120s and itself
+            // 180s, so at 90 a slow report would be sent to the provider twice
+            // and billed twice. See docs/production-runbook.md.
+            'retry_after' => (int) env('DB_QUEUE_RETRY_AFTER', 300),
             'after_commit' => false,
         ],
 
