@@ -155,3 +155,301 @@
         outline: none;
     }
 }
+
+/*
+|--------------------------------------------------------------------------
+| The public health check — a light theme, scoped (ADR-020)
+|--------------------------------------------------------------------------
+|
+| THE ONE PLACE IN THIS APPLICATION THAT IS NOT BLACK. Everything above is the
+| internal CRM: staff sit in it all day, in an office, on a known machine. The
+| public health check is the opposite in every respect - a stranger's phone,
+| held at an exhibition stand under hall lighting, for ten minutes, once. Dark
+| grey on black is a poor read in that light, and thirty-five questions of it
+| is a form people abandon.
+|
+| SCOPED BY OVERRIDING THE TOKENS, NOT BY ADDING UTILITIES. Every utility in
+| the application resolves a `--color-*` custom property, so redefining those
+| properties on `html.hc` re-themes everything inside it - including the shared
+| components - without a single new class name and without touching the CRM.
+| `html.hc` (0,1,1) also outranks the `:root` (0,1,0) that Tailwind emits them
+| at, so the override lands without `!important`.
+|
+| ADD NOTHING HERE THAT THE CRM NEEDS. This block is only reached by a page
+| that opts in by putting `hc` on <html>, which is the visitor layout and
+| nothing else.
+*/
+html.hc {
+    color-scheme: light;
+
+    /* Warm, not clinical. Ivory page, white question cards, so a question
+       lifts off the page without needing a border to say so. */
+    --color-canvas: #fbf8f3;
+    --color-sidebar: #0b0b0c;   /* the masthead stays black: it carries brand */
+    --color-surface: #ffffff;
+    --color-raised: #ffffff;    /* inputs are white on ivory, not grey-on-grey */
+    --color-elevated: #f3eee5;
+
+    --color-line: #e5ded1;
+    --color-line-strong: #cdc3b1;
+
+    /* Charcoal, not pure black - warmer against an ivory ground, and still
+       15:1 against it. */
+    --color-ink: #23201c;
+    --color-ink-2: #4a443c;
+    --color-ink-3: #5c554c;     /* clears 4.5:1 on ivory; the old #7f7f7f did not */
+
+    /* The signature gold is unchanged, but on ivory it is a fill colour, not a
+       text colour: #d6b46a on white is 1.9:1. Anything that must be READ in
+       brand colour uses gold-deep instead. */
+    --color-gold-deep: #7a5c1e;
+    --color-gold-line: rgb(122 92 30 / 0.22);
+    --color-gold-wash: rgb(214 180 106 / 0.14);
+    --color-gold-wash-strong: rgb(214 180 106 / 0.26);
+
+    /* Semantic colours darkened for a light ground - the dark-theme values are
+       pastels chosen to glow on black and wash out on ivory. */
+    --color-success: #0f7a52;
+    --color-success-wash: rgb(15 122 82 / 0.10);
+    --color-success-line: rgb(15 122 82 / 0.28);
+
+    --color-warning: #8a6212;
+    --color-warning-wash: rgb(138 98 18 / 0.10);
+    --color-warning-line: rgb(138 98 18 / 0.28);
+
+    --color-danger: #a32f2f;
+    --color-danger-wash: rgb(163 47 47 / 0.08);
+    --color-danger-line: rgb(163 47 47 / 0.30);
+
+    --color-info: #1f5fa8;
+    --color-info-wash: rgb(31 95 168 / 0.10);
+    --color-info-line: rgb(31 95 168 / 0.28);
+}
+
+@layer base {
+    /* The base layer above hard-codes the dark canvas on html and body, so the
+       token override alone would leave the page black behind the content. */
+    html.hc,
+    html.hc body {
+        background-color: var(--color-canvas);
+        color: var(--color-ink);
+    }
+
+    /* Chrome's autofill paints its own near-white; on a light theme that is
+       almost right already, but the inset shadow above is a dark grey. */
+    html.hc input:-webkit-autofill,
+    html.hc input:-webkit-autofill:hover,
+    html.hc input:-webkit-autofill:focus {
+        -webkit-text-fill-color: var(--color-ink);
+        -webkit-box-shadow: 0 0 0 1000px #fffdf8 inset;
+    }
+
+    /* Gold on ivory is unreadable as a focus ring (1.9:1). Focus is the one
+       indicator a keyboard visitor has, so on this page it is charcoal. */
+    html.hc :focus-visible {
+        outline: 2px solid var(--color-ink);
+        outline-offset: 2px;
+    }
+
+    /* The masthead is a black island in a light page: inside it, gold reads
+       again, so it keeps the brand ring. */
+    html.hc .hc-masthead :focus-visible {
+        outline-color: var(--color-gold);
+    }
+}
+
+/*
+| The health check's own components.
+|
+| These are classes rather than utilities for two reasons. The rating control
+| depends on `:has()` and sibling state that would be a dozen `has-checked:`
+| variants repeated six times per question and thirty-five times per page - the
+| markup stops being readable, and the page gets measurably bigger. And the
+| department accent is ONE custom property set once per step, which lets the
+| icon, the rule, the progress marker and the selected-rating ring all follow
+| it without seven variants of each.
+*/
+
+/* Tailwind's preflight sets `svg { display: block }`, which is a later rule of
+   equal weight to the browser's own `[hidden]` and therefore wins - so an
+   <svg> given the hidden attribute stays on screen. The stepper hides the
+   decorative wheel that way, so this restores the attribute's meaning. Scoped
+   and specific rather than !important. */
+html.hc [hidden] {
+    display: none;
+}
+
+/* Each step scopes its own accent; everything inside reads var(--dept). */
+.hc-dept {
+    --dept: var(--color-ink);
+}
+
+/* ---- The step shell ------------------------------------------------- */
+
+/* WITH NO JAVASCRIPT EVERY STEP IS VISIBLE and the page is the long form it
+   has always been. The stepper adds [hidden] to all but the current step on
+   boot, so the fallback is the default state rather than something that has
+   to be restored. */
+.hc-step[hidden] {
+    display: none;
+}
+
+/* ---- The rating control --------------------------------------------- */
+
+/* Six targets that must fit a 360px phone without horizontal scroll:
+   360 - 32 page - 28 card - 30 gaps = 270, i.e. 45px each, above the 44px
+   minimum. The grid is what guarantees it; no min-width may be added here. */
+.hc-rate {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 6px;
+}
+
+@media (min-width: 420px) {
+    .hc-rate {
+        gap: 8px;
+    }
+}
+
+.hc-rate__opt {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 48px;
+    border-radius: 10px;
+    background-color: var(--color-canvas);
+    box-shadow: inset 0 0 0 1px var(--color-line-strong);
+    color: var(--color-ink-2);
+    font-size: 1rem;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+    -webkit-tap-highlight-color: transparent;
+}
+
+@media (hover: hover) {
+    .hc-rate__opt:hover {
+        background-color: var(--color-elevated);
+        box-shadow: inset 0 0 0 1px var(--dept);
+    }
+}
+
+/* THREE CUES ON THE CHOSEN ONE, not one: the fill inverts, the border becomes
+   the department's accent at double weight, and a tick appears. Colour alone
+   would leave a colour-blind visitor guessing which of six is set, and fill
+   alone disappears in bright sun on a phone at an exhibition. */
+.hc-rate__opt:has(input:checked) {
+    background-color: var(--color-ink);
+    box-shadow: inset 0 0 0 2px var(--dept), 0 1px 2px rgb(0 0 0 / 0.18);
+    color: #fff;
+}
+
+.hc-rate__opt:has(input:checked)::after {
+    content: "";
+    position: absolute;
+    top: 4px;
+    right: 5px;
+    width: 9px;
+    height: 5px;
+    border-left: 2px solid var(--dept);
+    border-bottom: 2px solid var(--dept);
+    transform: rotate(-45deg);
+}
+
+/* The input is sr-only, so the focus ring has to be drawn on the label - the
+   thing a sighted keyboard user is actually looking at. */
+.hc-rate__opt:has(input:focus-visible) {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+}
+
+.hc-rate__opt:has(input:checked):has(input:focus-visible) {
+    outline-color: var(--dept);
+}
+
+/* A question the visitor tried to submit blank. Paired with a message, never
+   colour alone. */
+.hc-q--missing {
+    box-shadow: inset 3px 0 0 var(--color-danger);
+}
+
+/* ---- Progress -------------------------------------------------------- */
+
+.hc-bar {
+    height: 4px;
+    border-radius: 999px;
+    background-color: var(--color-line);
+    overflow: hidden;
+}
+
+.hc-bar__fill {
+    height: 100%;
+    border-radius: inherit;
+    background-color: var(--dept);
+    transition: width 220ms ease;
+}
+
+/* Seven dots, one per department, so position is legible without reading the
+   counter. Shape and fill carry it; colour is the third cue, not the only. */
+.hc-dots {
+    display: flex;
+    gap: 5px;
+}
+
+.hc-dots__dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background-color: var(--color-line-strong);
+}
+
+.hc-dots__dot[data-state="done"] {
+    background-color: var(--dept);
+}
+
+.hc-dots__dot[data-state="current"] {
+    width: 18px;
+    background-color: var(--dept);
+}
+
+/* ---- The 360° motif -------------------------------------------------- */
+
+/* Decorative only. Seven equal segments, all drawn the same weight, so it can
+   never be read as a score the visitor has already been given. */
+.hc-wheel {
+    width: 58px;
+    height: 58px;
+    flex-shrink: 0;
+}
+
+@media (min-width: 640px) {
+    .hc-wheel {
+        width: 76px;
+        height: 76px;
+    }
+}
+
+/* ---- Sticky footer navigation ---------------------------------------- */
+
+/* Sticks to the bottom on a phone so Continue is always a thumb away. It is
+   the ONLY sticky element: a sticky header as well would leave a focused
+   field sandwiched between the two when the keyboard opens. Padded for the
+   home indicator on iOS. */
+.hc-nav {
+    position: sticky;
+    bottom: 0;
+    z-index: 10;
+    background-color: color-mix(in srgb, var(--color-canvas) 94%, transparent);
+    backdrop-filter: blur(8px);
+    border-top: 1px solid var(--color-line);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .hc-bar__fill,
+    .hc-rate__opt {
+        transition: none;
+    }
+}

@@ -9,9 +9,12 @@ use App\Domain\Visitors\VisitorAssessmentService;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Visitors\SubmitHealthCheckRequest;
 use App\Models\VisitorAssessmentVersion;
+use App\Support\Visitors\HealthCheckSteps;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\MessageBag;
+use Illuminate\Support\ViewErrorBag;
 
 /**
  * The public Manufacturing Business Health Check 360° (ADR-020).
@@ -120,9 +123,22 @@ class HealthCheckController extends Controller
 
     private function form(VisitorAssessmentVersion $version): View
     {
+        $questions = $version->questions()->get();
+
+        // The steps are derived from the published questions, so a department
+        // cannot appear on the form that the instrument does not ask about,
+        // and the numbering cannot drift from what is rendered.
+        $steps = HealthCheckSteps::build($questions);
+
         return view('visitors.health-check', [
             'version' => $version,
-            'questions' => $version->questions()->get(),
+            'questions' => $questions,
+            'steps' => $steps,
+            // Which step to open on. Zero for a fresh form; after a refusal,
+            // the step the refusal is about - a visitor who missed one rating
+            // in Quality Control lands back in Quality Control rather than at
+            // the top of a form they have already filled in.
+            'initialStep' => HealthCheckSteps::firstStepWithError($steps, $this->errorBag()),
             'scale' => ManufacturingHealthCheck::SCALE,
             'title' => ManufacturingHealthCheck::TITLE,
             // A fresh sitting, unless the visitor is being shown the form
@@ -130,6 +146,23 @@ class HealthCheckController extends Controller
             // same sitting and keeps its token.
             'submissionToken' => $this->submissionToken(),
         ]);
+    }
+
+    /**
+     * The errors this render is showing, if it is a re-render after a refusal.
+     *
+     * Read from the session's bag rather than taken as an argument, because
+     * show() is also reached by the redirect Laravel performs after a failed
+     * POST - at which point the errors are in the session and nothing is
+     * passed down.
+     */
+    private function errorBag(): MessageBag
+    {
+        $errors = session('errors');
+
+        return $errors instanceof ViewErrorBag
+            ? $errors->getBag('default')
+            : new MessageBag;
     }
 
     /**
