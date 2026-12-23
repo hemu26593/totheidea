@@ -50,23 +50,36 @@
          page is one long form with one beginning. --}}
     <header class="mb-5 flex items-start gap-4" data-hc-hero>
         <div class="min-w-0 flex-1">
+            {{-- THE PUBLIC NAME, WHICH IS NOT THE INSTRUMENT'S NAME.
+                 ManufacturingHealthCheck::TITLE is what the instrument is
+                 called in the data and in every report drafted from it, and a
+                 report already approved carries that title inside its
+                 immutable figures snapshot. This heading is what a visitor at
+                 an exhibition stand reads. Changing one must not change the
+                 other, so the public name is its own constant.
+
+                 Both lines wrap: no truncate, no nowrap, no fixed height. On a
+                 narrow phone the heading runs to three lines and the tagline to
+                 two, and that is the intended result rather than a layout to be
+                 defended against. --}}
             <h1 class="text-xl font-semibold leading-tight tracking-tight text-ink sm:text-2xl"
                 data-hc-hero-title>
-                {{ $title }}
+                {{ ManufacturingHealthCheck::PUBLIC_NAME }}
             </h1>
 
             <div data-hc-hero-detail>
-            <p class="mt-2 text-[15px] leading-snug text-ink-2">
-                How does your business run day to day? Rate five practices in each department,
-                from finance to production. Choose the answer that best reflects how things work
-                today.
+            {{-- The tagline states the instrument's own shape. The numbers in
+                 it are not interpolated, because the client wrote this line and
+                 its rhythm is the point - but they are not unguarded either:
+                 PublicHealthCheckLayoutTest asserts each one against the
+                 published instrument, so a questionnaire that ever changed
+                 shape would fail the suite rather than quietly leave a wrong
+                 number on the page that sells it. --}}
+            <p class="mt-2 text-[15px] font-medium leading-snug text-ink-2">
+                {{ ManufacturingHealthCheck::PUBLIC_TAGLINE }}
             </p>
 
             <p class="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-ink-3">
-                <span>{{ $departmentCount }} departments</span>
-                <span aria-hidden="true" class="text-line-strong">&middot;</span>
-                <span>{{ $questionCount }} questions</span>
-                <span aria-hidden="true" class="text-line-strong">&middot;</span>
                 <span>About 10 minutes</span>
             </p>
             </div>

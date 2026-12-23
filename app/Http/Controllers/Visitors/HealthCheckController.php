@@ -140,7 +140,11 @@ class HealthCheckController extends Controller
             // the top of a form they have already filled in.
             'initialStep' => HealthCheckSteps::firstStepWithError($steps, $this->errorBag()),
             'scale' => ManufacturingHealthCheck::SCALE,
-            'title' => ManufacturingHealthCheck::TITLE,
+            // The PUBLIC name, which is what the browser tab and the heading
+            // both have to say. TITLE is the instrument's recorded name - it
+            // belongs to the data and to every report drafted from it, not to
+            // the page that sells the form.
+            'title' => ManufacturingHealthCheck::PUBLIC_NAME,
             // A fresh sitting, unless the visitor is being shown the form
             // again after a validation refusal - in which case it is still the
             // same sitting and keeps its token.
@@ -192,7 +196,10 @@ class HealthCheckController extends Controller
     private function unavailable(): Response
     {
         return response()->view('visitors.unavailable', [
-            'title' => ManufacturingHealthCheck::TITLE,
+            // Same public surface, so the same public name: a visitor who
+            // scanned the banner should not be told the form is unavailable
+            // under a product name they have never seen.
+            'title' => ManufacturingHealthCheck::PUBLIC_NAME,
         ], 503);
     }
 }

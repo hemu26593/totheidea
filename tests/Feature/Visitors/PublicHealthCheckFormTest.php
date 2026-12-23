@@ -82,7 +82,11 @@ class PublicHealthCheckFormTest extends TestCase
 
         $this->get('/health-check')
             ->assertOk()
-            ->assertSee(ManufacturingHealthCheck::TITLE)
+            // The PUBLIC name. The page renders under the name a visitor
+            // knows; the instrument's recorded TITLE belongs to the data and
+            // to reports, and PublicHealthCheckLayoutTest asserts it stays off
+            // this page.
+            ->assertSee(ManufacturingHealthCheck::PUBLIC_NAME)
             ->assertDontSee('Sign in')
             ->assertDontSee('Dashboard');
     }

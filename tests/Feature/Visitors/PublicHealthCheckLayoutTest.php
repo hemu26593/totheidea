@@ -6,6 +6,7 @@ namespace Tests\Feature\Visitors;
 
 use App\Domain\Visitors\ManufacturingHealthCheck;
 use App\Enums\HealthCheckDepartment;
+use App\Enums\ProductivityStage;
 use App\Models\VisitorAssessmentQuestion;
 use App\Support\Visitors\DepartmentStyle;
 use App\Support\Visitors\HealthCheckSteps;
@@ -303,6 +304,152 @@ class PublicHealthCheckLayoutTest extends TestCase
         foreach (HealthCheckDepartment::cases() as $position => $department) {
             $response->assertSee($department->value, escape: true);
             $response->assertSee('Department '.($position + 1).' of 7', escape: true);
+        }
+    }
+
+    // ----------------------------------------------- the public introduction
+
+    #[Test]
+    public function the_page_leads_with_the_public_name_as_its_only_h1(): void
+    {
+        $this->publish();
+
+        $html = $this->get('/health-check')->assertOk()->getContent();
+
+        $this->assertSame(
+            1,
+            substr_count($html, '<h1'),
+            'The public name is the page heading, and a page has one.',
+        );
+
+        $this->assertMatchesRegularExpression(
+            '/<h1[^>]*>\s*'.preg_quote(ManufacturingHealthCheck::PUBLIC_NAME, '/').'\s*<\/h1>/',
+            $html,
+            'The public name must be the H1 itself, not a line near it.',
+        );
+    }
+
+    /**
+     * The instrument's recorded name is NOT on the public page.
+     *
+     * ManufacturingHealthCheck::TITLE is what every approved report says it
+     * measured, and it has to keep saying that. The page a visitor reads is
+     * branding and moves independently. If the two ever appear together on
+     * this page it means somebody has collapsed the constants back into one,
+     * and the next rebrand will silently rewrite what historical reports claim.
+     */
+    #[Test]
+    public function the_public_page_does_not_show_the_instruments_recorded_name(): void
+    {
+        $this->publish();
+
+        $this->get('/health-check')
+            ->assertOk()
+            ->assertSee(ManufacturingHealthCheck::PUBLIC_NAME, escape: true)
+            ->assertDontSee(ManufacturingHealthCheck::TITLE, escape: true);
+    }
+
+    #[Test]
+    public function the_tagline_sits_under_the_heading_and_the_time_sits_under_that(): void
+    {
+        $this->publish();
+
+        $html = $this->get('/health-check')->assertOk()->getContent();
+
+        $heading = strpos($html, ManufacturingHealthCheck::PUBLIC_NAME);
+        $tagline = strpos($html, e(ManufacturingHealthCheck::PUBLIC_TAGLINE));
+        $minutes = strpos($html, 'About 10 minutes');
+
+        $this->assertNotFalse($heading);
+        $this->assertNotFalse($tagline, 'The tagline must be on the page.');
+        $this->assertNotFalse($minutes, 'The time estimate stays beneath the tagline.');
+
+        $this->assertLessThan($tagline, $heading);
+        $this->assertLessThan($minutes, $tagline);
+    }
+
+    /**
+     * THE TAGLINE'S NUMBERS ARE THE INSTRUMENT'S NUMBERS.
+     *
+     * The line is written out rather than interpolated, because the client
+     * wrote the sentence. That is a reasonable choice and a quiet trap: a
+     * questionnaire that ever changed shape would leave three wrong figures on
+     * the page that sells it, and nothing would say so. This is what says so.
+     */
+    #[Test]
+    public function every_number_in_the_tagline_is_true_of_the_published_instrument(): void
+    {
+        $questions = $this->publish();
+
+        $departments = count(HealthCheckDepartment::cases());
+        $stages = count(ProductivityStage::cases());
+
+        $this->assertStringContainsString(
+            $departments.' Departments.',
+            ManufacturingHealthCheck::PUBLIC_TAGLINE,
+            'The tagline names a different number of departments from the instrument.',
+        );
+
+        $this->assertStringContainsString(
+            $stages.' Management Pillars.',
+            ManufacturingHealthCheck::PUBLIC_TAGLINE,
+            'The five management pillars are the five ProductivityStage cases.',
+        );
+
+        $this->assertStringContainsString(
+            $questions->count().' Questions.',
+            ManufacturingHealthCheck::PUBLIC_TAGLINE,
+            'The tagline names a different number of questions from the published version.',
+        );
+
+        $this->assertSame(ManufacturingHealthCheck::QUESTION_COUNT, $questions->count());
+    }
+
+    /**
+     * The counts the tagline now carries are not ALSO listed beside it.
+     *
+     * They were two separate labels before, computed from the instrument. The
+     * tagline states them, so repeating them is noise on the one screen where
+     * a visitor decides whether to start at all.
+     */
+    #[Test]
+    public function the_separate_department_and_question_labels_are_gone(): void
+    {
+        $questions = $this->publish();
+
+        $html = $this->get('/health-check')->assertOk()->getContent();
+
+        $this->assertStringNotContainsString(count(HealthCheckDepartment::cases()).' departments', $html);
+        $this->assertStringNotContainsString($questions->count().' questions<', $html);
+    }
+
+    /**
+     * Neither line is cut off to fit.
+     *
+     * The heading is long and the tagline is longer, and a phone is narrow.
+     * They are meant to wrap - so nothing on the hero may truncate, clip, or
+     * hold them to one line.
+     */
+    #[Test]
+    public function the_heading_and_tagline_are_allowed_to_wrap(): void
+    {
+        $this->publish();
+
+        $html = $this->get('/health-check')->assertOk()->getContent();
+
+        $start = strpos($html, '<header');
+        $end = strpos($html, '</header>');
+        $this->assertNotFalse($start);
+        $this->assertNotFalse($end);
+
+        $hero = substr($html, $start, $end - $start);
+
+        foreach (['truncate', 'whitespace-nowrap', 'text-ellipsis', 'line-clamp-'] as $forbidden) {
+            $this->assertStringNotContainsString(
+                $forbidden,
+                $hero,
+                "The hero must let both lines wrap; [{$forbidden}] stops that.",
+            );
         }
     }
 }
