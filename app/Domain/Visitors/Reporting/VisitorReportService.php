@@ -39,19 +39,22 @@ use RuntimeException;
  *
  * TWO KINDS OF FAILURE, HANDLED DIFFERENTLY ON PURPOSE.
  *
- *   A transport failure - the API is unavailable, rate limited, or the request
- *   could not be completed - is THROWN, leaving the row `pending`. The queue
- *   retries it with backoff, and the operator sees "Drafting" throughout,
- *   because that is what is happening. Only when the attempts are exhausted
- *   does the job's failed() hook settle it as failed. Retrying is the right
- *   response to an outage, and nothing is lost: the answers and the scores were
- *   never touched.
+ *   A TRANSIENT transport failure - the API is unavailable, briefly out of
+ *   capacity, or the request could not be completed - is THROWN, leaving the
+ *   row `pending`. The queue retries it with backoff, and the operator sees
+ *   "Drafting" throughout, because that is what is happening. Only when the
+ *   attempts are exhausted does the job's failed() hook settle it as failed.
+ *   Retrying is the right response to an outage, and nothing is lost: the
+ *   answers and the scores were never touched.
  *
- *   A refusal, an unconfigured provider, or output that does not validate is
- *   SETTLED as failed immediately and does not throw. Repeating an identical
- *   call that the model already answered unusably would only spend money to
- *   fail again; what that needs is a person looking at the prompt, which is why
- *   the raw output is kept.
+ *   A refusal, an unconfigured provider, a PERMANENT provider failure, or
+ *   output that does not validate is SETTLED as failed immediately and does
+ *   not throw. Repeating an identical call that the model already answered
+ *   unusably would only spend money to fail again; what that needs is a person
+ *   looking at the prompt, which is why the raw output is kept. A model that
+ *   does not exist, a rejected token, a model the plan excludes and a spent
+ *   daily allowance are the same case - the provider marks those permanent
+ *   (see AiGenerationFailedException) and no attempt is wasted on them.
  *
  * IDEMPOTENCY IS THE UNIQUE INDEX, NOT A CHECK. A double-tapped Submit and a
  * retried POST both produce the SAME assessment - that is ADR-020's
@@ -163,6 +166,23 @@ class VisitorReportService
             // operator reads the actual problem instead of watching "Drafting"
             // forever.
             return $this->settleFailed($version, $e->getMessage());
+        } catch (AiGenerationFailedException $e) {
+            // A TRANSIENT failure is rethrown, so the queue retries it with
+            // backoff while the row stays pending and the screen keeps saying
+            // "Drafting" - which is what is actually happening.
+            //
+            // A PERMANENT one is settled here and now. A model that does not
+            // exist, a token the account may not use, a plan that excludes the
+            // model, or a daily allowance that is spent will answer the same
+            // way in thirty seconds and in two minutes; spending the worker's
+            // remaining attempts on it only delays the moment an operator is
+            // told what is wrong. In the allowance case it would also keep
+            // calling an endpoint that has already said no.
+            if ($e->isRetryable()) {
+                throw $e;
+            }
+
+            return $this->settleFailed($version, $e->getMessage());
         }
 
         $version->forceFill([
@@ -199,6 +219,19 @@ class VisitorReportService
         }
 
         return $this->settleFailed($version, $reason);
+    }
+
+    /**
+     * Which transport this service was handed.
+     *
+     * For the status command and for tests. It reports the bound provider's
+     * own name rather than re-reading configuration, so it cannot disagree
+     * with what would actually be called - including when the binding is
+     * RetiredAiProvider or UnconfiguredAiProvider, both of which refuse.
+     */
+    public function transportName(): string
+    {
+        return $this->provider->name();
     }
 
     /**

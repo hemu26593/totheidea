@@ -97,7 +97,8 @@ application UI** built on top of it, the **external participant form
 surface** (ADR-015), the **visitor health-check domain** (ADR-019) and its
 **public form, QR code and internal leads screens** (ADR-020), and the
 **visitor health-check report** — drafted by a model, approved by a person and
-exported as a PDF and a PowerPoint (ADR-023).
+exported as a PDF and a PowerPoint (ADR-023), whose drafting is carried by
+**Cloudflare Workers AI** (ADR-025).
 
 Programme entry is one action (ADR-016). Every customer here is already a
 confirmed customer, so creating one, entering the person we deal with and
@@ -294,8 +295,33 @@ The **visitor health-check report** (ADR-023) carries its own set:
   stores the entry where it is not.
 - **Two providers, two configuration keys.** `ai.provider` binds `AiProvider`
   for everything; a contextual binding resolves `ai.visitor_reports.provider`
-  for `VisitorReportService` alone. Pointing visitor reports at OpenAI must not
-  move the customer-facing integration with it.
+  for `VisitorReportService` alone. Pointing visitor reports at Cloudflare must
+  not move the customer-facing integration with it.
+- **Visitor reports are drafted by Cloudflare Workers AI** (ADR-025), and
+  `AI_VISITOR_REPORT_PROVIDER=openai` is **refused by name** — it binds
+  `RetiredAiProvider`, which fails the draft with the line to change. Do not
+  make it fall back to Cloudflare silently, and do not make it throw at
+  container resolution: the drafting job's `failed()` hook resolves the same
+  service to record why a draft failed, so a throwing binding strands every
+  affected version at `pending`. OpenAI remains a valid driver for the
+  **customer** pipeline, and the visitor workflow must keep working with no
+  `OPENAI_API_KEY` present at all.
+- **Every wire detail came from the model's own published schema**, not from
+  the JSON Mode feature page, which disagrees with it. `response_format`
+  nests `json_schema` with a required `name`; the answer is at
+  `result.choices[0].message.content`, not `result.response`; usage uses the
+  Chat Completions token names. Both response shapes are read because
+  `CLOUDFLARE_AI_MODEL` is configurable.
+- **A failure says whether repeating it could help.**
+  `AiGenerationFailedException` carries a retryable flag, set from Cloudflare's
+  own error-code table: HTTP 429 is both `3036` (daily allocation spent — never
+  retried) and `3040` (temporary capacity — retried), and only the code
+  separates them. `fulfil()` rethrows transient failures for the queue and
+  settles permanent ones at once. The job's timeout derives from the
+  **configured** visitor provider, never a hard-coded one.
+- **Tokens are recorded, Neurons are not.** Cloudflare does not report Neurons
+  on an inference response. Do not derive one, and do not promise a number of
+  free reports per day.
 
 ### What is deliberately absent, and must stay absent
 

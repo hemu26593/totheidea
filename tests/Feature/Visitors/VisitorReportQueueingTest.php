@@ -51,12 +51,17 @@ class VisitorReportQueueingTest extends TestCase
     #[Test]
     public function the_job_outlives_the_provider_call_it_wraps(): void
     {
-        config(['ai.openai.timeout' => 120]);
+        // Read from whichever provider visitor reports are configured to use
+        // (ADR-025). This asserted `ai.openai.timeout` while OpenAI was the
+        // only one; naming a provider here would let the job's ceiling drift
+        // away from the call it actually wraps, which is the exact bug the
+        // margin exists to prevent.
+        config(['ai.visitor_reports.provider' => 'cloudflare', 'ai.cloudflare.timeout' => 120]);
 
         $timeout = (new DraftVisitorReportJob(1))->timeout();
 
         $this->assertGreaterThan(
-            (int) config('ai.openai.timeout'),
+            $this->configuredProviderTimeout(),
             $timeout,
             'A job killed mid-request gets the same report sent to the provider again.',
         );
@@ -68,9 +73,33 @@ class VisitorReportQueueingTest extends TestCase
     #[Test]
     public function raising_the_provider_timeout_raises_the_job_timeout_with_it(): void
     {
-        config(['ai.openai.timeout' => 300]);
+        config(['ai.visitor_reports.provider' => 'cloudflare', 'ai.cloudflare.timeout' => 300]);
 
         $this->assertGreaterThan(300, (new DraftVisitorReportJob(1))->timeout());
+    }
+
+    #[Test]
+    public function the_margin_follows_a_change_of_provider(): void
+    {
+        // Whichever transport is configured, the worker must outlive it. This
+        // is the invariant; the provider name is not.
+        foreach ([['cloudflare', 'ai.cloudflare.timeout'], ['anthropic', 'ai.anthropic.timeout']] as [$driver, $key]) {
+            config(['ai.visitor_reports.provider' => $driver, $key => 240]);
+
+            $this->assertGreaterThan(
+                240,
+                (new DraftVisitorReportJob(1))->timeout(),
+                "The job timeout must exceed the {$driver} HTTP timeout.",
+            );
+        }
+    }
+
+    /**
+     * The HTTP timeout of the provider visitor reports are configured to call.
+     */
+    private function configuredProviderTimeout(): int
+    {
+        return (int) config('ai.'.config('ai.visitor_reports.provider').'.timeout', 120);
     }
 
     #[Test]

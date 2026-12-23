@@ -6,7 +6,9 @@ namespace App\Providers;
 
 use App\Domain\Ai\Contracts\AiProvider;
 use App\Domain\Ai\Providers\AnthropicMessagesProvider;
+use App\Domain\Ai\Providers\CloudflareWorkersAiProvider;
 use App\Domain\Ai\Providers\OpenAiResponsesProvider;
+use App\Domain\Ai\Providers\RetiredAiProvider;
 use App\Domain\Ai\Providers\UnconfiguredAiProvider;
 use App\Domain\Notifications\Contracts\ChannelDispatcher;
 use App\Domain\Notifications\MailChannelDispatcher;
@@ -144,16 +146,52 @@ class AppServiceProvider extends ServiceProvider
         // What differs is which setting decides, and that is exactly what a
         // contextual binding expresses.
         //
-        // The point is independence: configuring OpenAI for visitor reports
-        // must not silently move every customer form draft onto it, and
-        // configuring Anthropic for customers must not stop visitor reports
-        // working. Both resolve through makeAiProvider(), so neither can reach
-        // a driver the other cannot, and 'null' refuses loudly in both.
+        // The point is independence: configuring Cloudflare for visitor
+        // reports must not silently move every customer form draft onto it,
+        // and configuring Anthropic for customers must not stop visitor
+        // reports working. Both resolve through makeAiProvider(), so neither
+        // can reach a driver the other cannot, and 'null' refuses loudly in
+        // both.
         $this->app->when(VisitorReportService::class)
             ->needs(AiProvider::class)
-            ->give(fn (): AiProvider => $this->makeAiProvider(
-                (string) config('ai.visitor_reports.provider', 'null'),
-            ));
+            ->give(fn (): AiProvider => $this->makeVisitorReportProvider());
+    }
+
+    /**
+     * The visitor report transport (ADR-025).
+     *
+     * OPENAI IS REFUSED HERE, LOUDLY AND BY NAME. Visitor reports moved to
+     * Cloudflare Workers AI because the OpenAI quota they ran on is exhausted,
+     * so a deployment whose .env still carries the old
+     * `AI_VISITOR_REPORT_PROVIDER=openai` must not quietly keep calling a
+     * provider that cannot answer - and must not be silently rewritten onto
+     * Cloudflare either, because an operator who believes they are still on
+     * OpenAI would be reading reports from a model they did not choose.
+     *
+     * So it binds a provider that REFUSES, and the refusal names the exact
+     * line to change. The draft settles as failed with that message on the
+     * row, which is where an operator actually looks. The refusal is at the
+     * call rather than here, because throwing while the container builds
+     * VisitorReportService would also break the drafting job's failed() hook -
+     * which resolves that same service to record why a draft failed. See
+     * RetiredAiProvider.
+     *
+     * The application still boots, serves the public form, records assessments
+     * and keeps every existing report downloadable while whoever runs it fixes
+     * one line.
+     *
+     * The customer pipeline is untouched - `AI_PROVIDER=openai` still resolves
+     * OpenAiResponsesProvider through makeAiProvider() below.
+     */
+    private function makeVisitorReportProvider(): AiProvider
+    {
+        $driver = (string) config('ai.visitor_reports.provider', 'null');
+
+        if ($driver === 'openai') {
+            return new RetiredAiProvider($driver);
+        }
+
+        return $this->makeAiProvider($driver);
     }
 
     /**
@@ -168,6 +206,7 @@ class AppServiceProvider extends ServiceProvider
         return match ($driver) {
             'null', '' => new UnconfiguredAiProvider,
             'anthropic' => $this->app->make(AnthropicMessagesProvider::class),
+            'cloudflare' => $this->app->make(CloudflareWorkersAiProvider::class),
             'openai' => $this->app->make(OpenAiResponsesProvider::class),
             default => throw AiProviderNotConfiguredException::unknownProvider($driver),
         };

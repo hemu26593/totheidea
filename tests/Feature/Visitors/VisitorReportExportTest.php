@@ -22,6 +22,7 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\Attributes\Test;
 use RuntimeException;
+use Tests\Support\ReadsPresentationPackages;
 use Tests\Support\RecordingAiProvider;
 use Tests\TestCase;
 
@@ -34,7 +35,7 @@ use Tests\TestCase;
  */
 class VisitorReportExportTest extends TestCase
 {
-    use RefreshDatabase;
+    use ReadsPresentationPackages, RefreshDatabase;
 
     protected function setUp(): void
     {
@@ -229,50 +230,6 @@ class VisitorReportExportTest extends TestCase
         // And the approved wording itself.
         $headline = $version->content['executive_summary']['headline'];
         $this->assertStringContainsString($headline, $pptxText);
-    }
-
-    /**
-     * Pull the visible text out of a .pptx by reading its slide parts.
-     */
-    private function pptxText(string $bytes): string
-    {
-        $file = tempnam(sys_get_temp_dir(), 'pptx');
-        file_put_contents($file, $bytes);
-
-        $text = '';
-
-        // No ext-zip on the target host, so the archive is read the same way it
-        // was written: by hand, from the central directory.
-        foreach ($this->zipEntries($bytes) as $name => $contents) {
-            if (str_starts_with($name, 'ppt/slides/slide')) {
-                $text .= strip_tags(str_replace('</a:t>', '</a:t> ', $contents));
-            }
-        }
-
-        @unlink($file);
-
-        return html_entity_decode($text, ENT_QUOTES | ENT_XML1, 'UTF-8');
-    }
-
-    /**
-     * @return array<string, string>
-     */
-    private function zipEntries(string $bytes): array
-    {
-        $entries = [];
-        $offset = 0;
-
-        while (($position = strpos($bytes, "PK\x03\x04", $offset)) !== false) {
-            $header = unpack('vversion/vflags/vmethod/vtime/vdate/Vcrc/Vcsize/Vusize/vnamelen/vextralen', substr($bytes, $position + 4, 26));
-            $name = substr($bytes, $position + 30, $header['namelen']);
-            $dataAt = $position + 30 + $header['namelen'] + $header['extralen'];
-            $raw = substr($bytes, $dataAt, $header['csize']);
-
-            $entries[$name] = $header['method'] === 8 ? (string) gzinflate($raw) : $raw;
-            $offset = $dataAt + $header['csize'];
-        }
-
-        return $entries;
     }
 
     /*
