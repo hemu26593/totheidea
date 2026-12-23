@@ -115,7 +115,7 @@ class PresentationPackage
      * recommendation readable instead of clipped - and because the text is a
      * real run rather than an image, a consultant can also just resize the box.
      *
-     * @param  array<int, array{text: string, size?: int, bold?: bool, colour?: array{0: int, 1: int, 2: int}, bullet?: bool, space?: int}>  $paragraphs
+     * @param  array<int, array{text: string, size?: int, bold?: bool, colour?: array{0: int, 1: int, 2: int}, bullet?: bool, space?: int, align?: string}>  $paragraphs
      */
     public function textBox(int $x, int $y, int $width, int $height, array $paragraphs, string $anchor = 't'): string
     {
@@ -204,6 +204,102 @@ class PresentationPackage
     }
 
     /**
+     * A table whose cells carry their own fill and ink - the heatmap.
+     *
+     * WHY A TABLE AND NOT THIRTY-FIVE RECTANGLES. Both are vector shapes and
+     * both print identically. The difference is what happens when a consultant
+     * opens the file to adapt it before a meeting: a table is ONE object whose
+     * cells can be retyped, recoloured, widened or deleted as a unit, and it
+     * keeps its grid when the slide is resized. Thirty-five free rectangles
+     * plus thirty-five text boxes is seventy objects that only look like a grid
+     * until somebody nudges one, and no way to edit a cell except to find the
+     * rectangle and the label separately and move both.
+     *
+     * The fill still comes from ChartPalette, so the printed grid is exactly
+     * what the PDF draws with rectangles - the two renderers differ in
+     * mechanism and agree on output.
+     *
+     * @param  array<int, int>  $columnWidths  EMU, summing to the table width
+     * @param  array<int, array{text: string, bold?: bool, size?: int, fill?: array{0: int, 1: int, 2: int}, ink?: array{0: int, 1: int, 2: int}, align?: string}>  $headings
+     * @param  array<int, array<int, array{text: string, bold?: bool, size?: int, fill?: array{0: int, 1: int, 2: int}, ink?: array{0: int, 1: int, 2: int}, align?: string}>>  $rows
+     */
+    public function styledTable(int $x, int $y, array $columnWidths, array $headings, array $rows, float $rowHeight = 0.42): string
+    {
+        $grid = '';
+
+        foreach ($columnWidths as $width) {
+            $grid .= sprintf('<a:gridCol w="%d"/>', $width);
+        }
+
+        $body = $this->styledRow($headings, $rowHeight);
+
+        foreach ($rows as $row) {
+            $body .= $this->styledRow(array_values($row), $rowHeight);
+        }
+
+        return sprintf(
+            '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="%d" name="Table %d"/>'
+            .'<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr>'
+            .'<p:nvPr/></p:nvGraphicFramePr>'
+            .'<p:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></p:xfrm>'
+            .'<a:graphic><a:graphicData uri="%s"><a:tbl>'
+            .'<a:tblPr firstRow="1"/><a:tblGrid>%s</a:tblGrid>%s</a:tbl></a:graphicData></a:graphic>'
+            .'</p:graphicFrame>',
+            $id = $this->shapeId++,
+            $id,
+            $x,
+            $y,
+            array_sum($columnWidths),
+            (count($rows) + 1) * self::inches($rowHeight),
+            self::NS_TABLE,
+            $grid,
+            $body,
+        );
+    }
+
+    /**
+     * @param  array<int, array{text: string, bold?: bool, size?: int, fill?: array{0: int, 1: int, 2: int}, ink?: array{0: int, 1: int, 2: int}, align?: string}>  $cells
+     */
+    private function styledRow(array $cells, float $rowHeight): string
+    {
+        $row = '';
+
+        foreach ($cells as $cell) {
+            $fill = $cell['fill'] ?? ReportBrand::WHITE;
+            $ink = $cell['ink'] ?? ReportBrand::INK;
+
+            $row .= sprintf(
+                '<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>%s</a:txBody>'
+                .'<a:tcPr marL="%d" marR="%d" marT="%d" marB="%d" anchor="ctr">'
+                .'<a:lnL w="6350"><a:solidFill><a:srgbClr val="%s"/></a:solidFill></a:lnL>'
+                .'<a:lnR w="6350"><a:solidFill><a:srgbClr val="%s"/></a:solidFill></a:lnR>'
+                .'<a:lnT w="6350"><a:solidFill><a:srgbClr val="%s"/></a:solidFill></a:lnT>'
+                .'<a:lnB w="6350"><a:solidFill><a:srgbClr val="%s"/></a:solidFill></a:lnB>'
+                .'<a:solidFill><a:srgbClr val="%s"/></a:solidFill></a:tcPr></a:tc>',
+                $this->paragraph([
+                    'text' => (string) $cell['text'],
+                    'size' => (int) ($cell['size'] ?? 1100),
+                    'bold' => (bool) ($cell['bold'] ?? false),
+                    'colour' => $ink,
+                    'space' => 0,
+                    'align' => (string) ($cell['align'] ?? 'ctr'),
+                ]),
+                self::inches(0.04),
+                self::inches(0.04),
+                self::inches(0.03),
+                self::inches(0.03),
+                $rule = ReportBrand::toHex(ReportBrand::RULE),
+                $rule,
+                $rule,
+                $rule,
+                ReportBrand::toHex($fill),
+            );
+        }
+
+        return sprintf('<a:tr h="%d">%s</a:tr>', self::inches($rowHeight), $row);
+    }
+
+    /**
      * The finished archive.
      */
     public function render(): string
@@ -251,7 +347,7 @@ class PresentationPackage
     }
 
     /**
-     * @param  array{text: string, size?: int, bold?: bool, colour?: array{0: int, 1: int, 2: int}, bullet?: bool, space?: int}  $paragraph
+     * @param  array{text: string, size?: int, bold?: bool, colour?: array{0: int, 1: int, 2: int}, bullet?: bool, space?: int, align?: string}  $paragraph
      */
     private function paragraph(array $paragraph): string
     {
@@ -261,12 +357,16 @@ class PresentationPackage
         $colour = $paragraph['colour'] ?? ReportBrand::INK;
         $bullet = (bool) ($paragraph['bullet'] ?? false);
         $space = (int) ($paragraph['space'] ?? 300);
+        // Left unless a caller asks otherwise. A heatmap cell holds one digit
+        // and wants it centred; everything else reads left.
+        $align = (string) ($paragraph['align'] ?? 'l');
 
         $properties = sprintf(
-            '<a:pPr marL="%d" indent="%d" algn="l"><a:lnSpc><a:spcPct val="100000"/></a:lnSpc>'
+            '<a:pPr marL="%d" indent="%d" algn="%s"><a:lnSpc><a:spcPct val="100000"/></a:lnSpc>'
             .'<a:spcBef><a:spcPts val="%d"/></a:spcBef>%s</a:pPr>',
             $bullet ? self::inches(0.22) : 0,
             $bullet ? -self::inches(0.22) : 0,
+            in_array($align, ['l', 'ctr', 'r'], true) ? $align : 'l',
             $space,
             $bullet
                 ? '<a:buFont typeface="Arial"/><a:buChar char="&#8226;"/>'

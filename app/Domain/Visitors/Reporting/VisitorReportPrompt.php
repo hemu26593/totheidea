@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Visitors\Reporting;
 
 use App\Domain\Ai\AiRequest;
+use App\Domain\Visitors\Reporting\Deck\VisitorReportDeck;
 use App\Enums\HealthCheckDepartment;
 use App\Enums\ProductivityStage;
 
@@ -48,7 +49,7 @@ final readonly class VisitorReportPrompt
      * Recorded on every draft, so two reports that read differently can be
      * explained rather than argued about.
      */
-    public const VERSION = 'visitor-report-v1';
+    public const VERSION = 'visitor-report-v2';
 
     /**
      * A name for the response format, as the provider requires: letters,
@@ -107,8 +108,36 @@ final readonly class VisitorReportPrompt
         WHAT YOU MUST DO
         Write an interpretation that a consultant can take into a meeting. For every department,
         say what the ratings actually show and what to do about it next. For every stage, say what
-        the pattern across departments means. Then list the questions the consultant should ask in
-        the meeting, hardest and most useful first.
+        the pattern across departments means. Then give the three priorities the consultant should
+        work on, hardest and most useful first.
+
+        The report this goes into is a slide deck and a written document. Each department gets one
+        slide, so each department block must carry, in a form that fits on a slide:
+
+          - `strength_note`: one sentence about THE HIGHEST RATED QUESTION of that department,
+            which is named for you below. Say what having that in place makes possible. Do not
+            pick a different question, and do not restate its rating.
+          - `gap_note`: one sentence about THE LOWEST RATED QUESTION of that department, also
+            named below. Say what the gap costs the business in practical terms - in time, rework,
+            delay, dependence on one person or lost visibility - never in money.
+          - `discussion_question`: one open question for the consultant to ask in the meeting
+            about this department. It must be answerable only by someone who works there, and it
+            must follow from these ratings rather than from general practice.
+
+        The first entry of `actions` is printed on the slide as the department's next action, so
+        put the most important one first and make it something a person could start this week.
+
+        Each of the three consultation priorities carries four more fields:
+
+          - `evidence_refs`: the question references this priority rests on. They may come from
+            any department, and every one must be a real reference from the list below.
+          - `owner_role`: the ROLE that should own it - "operations lead", "finance manager",
+            "plant head". Never a person's name: you have not been told who works there, and a
+            name would be a fabrication about a real individual.
+          - `first_step`: the first concrete thing that role should do.
+          - `follow_up_measure`: what to measure to tell whether it worked. A count, a rate, a
+            frequency or a checklist - something this business could actually observe, stated
+            without a target number, because no target has been agreed with anybody.
 
         BE SPECIFIC TO THESE ANSWERS
         Every finding must rest on particular ratings and must cite the question references it
@@ -121,7 +150,9 @@ final readonly class VisitorReportPrompt
         WHAT YOU MUST NOT DO
         - Do not state, estimate or imply any score, total, percentage, band, rank or grade. Every
           figure is calculated by the system and is already in the report. Write about what the
-          ratings mean, never about what they are.
+          ratings mean, never about what they are. This includes `follow_up_measure`: name the
+          thing to measure, never a target value for it. "Rejection rate at final inspection" is
+          right; "rejection rate below 2%" is not, because nobody has agreed to 2%.
         - Do not invent money. No revenue lost, no cost of a gap, no savings, no payback, no ROI,
           no return on investment, and no currency amount of any kind.
         - Do not compare this business to an industry average, a benchmark, a peer group, a
@@ -226,6 +257,47 @@ final readonly class VisitorReportPrompt
         }
 
         $lines[] = '=== END THE ANSWERS ===';
+        $lines[] = '';
+
+        // Which question of a department is its highest and lowest rated is a
+        // COMPARISON OF INTEGERS, so this application decides it, not the
+        // model. The report prints that choice on the slide; if the model
+        // chose its own, the note and the label beside it would be about
+        // different questions. It is read from the deck rather than worked out
+        // again here, so there is exactly one implementation of "strongest"
+        // and the prompt cannot drift away from what the slide shows.
+        $deck = VisitorReportDeck::build($figures);
+
+        $lines[] = '=== THE QUESTION TO WRITE EACH NOTE ABOUT (chosen by the system) ===';
+
+        foreach ($deck->departments as $section) {
+            // All five rated the same means there is no highest and no lowest.
+            // Told to write a strength note and a gap note about the same
+            // question, a model will write two sentences that contradict each
+            // other; told the truth, it can write about the department.
+            if ($section->isUniform()) {
+                $lines[] = sprintf(
+                    '  %s - every question rated %d of 5, so there is no strongest or weakest one. '
+                    .'Write strength_note and gap_note about the department as a whole: what '
+                    .'an even rating at this level makes possible, and what it still leaves out.',
+                    $section->name(),
+                    $section->strongest->rating,
+                );
+
+                continue;
+            }
+
+            $lines[] = sprintf(
+                '  %s - strength_note about %s (rated %d of 5); gap_note about %s (rated %d of 5)',
+                $section->name(),
+                $section->strongest->ref,
+                $section->strongest->rating,
+                $section->gap->ref,
+                $section->gap->rating,
+            );
+        }
+
+        $lines[] = '=== END THE QUESTION TO WRITE EACH NOTE ABOUT ===';
 
         return implode("\n", $lines);
     }
@@ -285,12 +357,27 @@ final readonly class VisitorReportPrompt
                     'items' => [
                         'type' => 'object',
                         'additionalProperties' => false,
-                        'required' => ['department', 'findings', 'actions'],
+                        'required' => [
+                            'department',
+                            'findings',
+                            'actions',
+                            'strength_note',
+                            'gap_note',
+                            'discussion_question',
+                        ],
                         'properties' => [
                             'department' => [
                                 'type' => 'string',
                                 'enum' => HealthCheckDepartment::values(),
                             ],
+                            // About the highest and lowest rated question of
+                            // this department - which questions those are is
+                            // named in the context and decided here, not by the
+                            // model. Capped short because each one is a single
+                            // line on a slide.
+                            'strength_note' => $sentence(25, 320),
+                            'gap_note' => $sentence(25, 320),
+                            'discussion_question' => $sentence(20, 240),
                             'findings' => [
                                 'type' => 'array',
                                 'minItems' => 1,
@@ -348,17 +435,47 @@ final readonly class VisitorReportPrompt
                         ],
                     ],
                 ],
+                // EXACTLY THREE. The report ends on three prioritised
+                // actions, and a consultant handed eight priorities has none.
+                // Bounding it here rather than slicing later means the model
+                // spends its effort on three good ones.
                 'consultation_priorities' => [
                     'type' => 'array',
                     'minItems' => 3,
-                    'maxItems' => 8,
+                    'maxItems' => 3,
                     'items' => [
                         'type' => 'object',
                         'additionalProperties' => false,
-                        'required' => ['question', 'why'],
+                        'required' => [
+                            'question',
+                            'why',
+                            'evidence_refs',
+                            'owner_role',
+                            'first_step',
+                            'follow_up_measure',
+                        ],
                         'properties' => [
                             'question' => $sentence(15, 300),
                             'why' => $sentence(20, 400),
+                            // Cross-checked against the instrument. Unlike a
+                            // department finding these may cite any
+                            // department, because a priority often sits across
+                            // two of them.
+                            'evidence_refs' => [
+                                'type' => 'array',
+                                'minItems' => 1,
+                                'maxItems' => 6,
+                                'items' => [
+                                    'type' => 'string',
+                                    'minLength' => 2,
+                                    'maxLength' => 4,
+                                ],
+                            ],
+                            // A ROLE. Short, because a long one is a sentence
+                            // and a sentence is where a name would hide.
+                            'owner_role' => $sentence(4, 60),
+                            'first_step' => $sentence(20, 300),
+                            'follow_up_measure' => $sentence(10, 200),
                         ],
                     ],
                 ],

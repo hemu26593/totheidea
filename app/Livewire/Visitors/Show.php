@@ -7,7 +7,10 @@ namespace App\Livewire\Visitors;
 use App\Domain\Visitors\ManufacturingHealthCheck;
 use App\Domain\Visitors\PossibleMatch;
 use App\Domain\Visitors\RepeatAssessmentResolver;
+use App\Domain\Visitors\Reporting\Deck\VisitorReportDeck;
 use App\Domain\Visitors\Reporting\VisitorReportApprovalService;
+use App\Domain\Visitors\Reporting\VisitorReportFigures;
+use App\Domain\Visitors\Reporting\VisitorReportNarrative;
 use App\Domain\Visitors\Reporting\VisitorReportService;
 use App\Domain\Visitors\VisitorAssessmentService;
 use App\Domain\Visitors\VisitorMatchReviewService;
@@ -20,6 +23,7 @@ use App\Models\VisitorAssessmentQuestion;
 use App\Models\VisitorReportArtifact;
 use App\Models\VisitorReportVersion;
 use Illuminate\Contracts\View\View;
+use Illuminate\Support\Collection;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
 
@@ -191,8 +195,14 @@ class Show extends Component
             // is shown rather than only the latest, because regenerating must
             // visibly leave an earlier approved report in place rather than
             // appearing to replace it (ADR-023).
-            'reportVersions' => app(VisitorReportService::class)->versionsFor($assessment),
+            'reportVersions' => $versions = app(VisitorReportService::class)->versionsFor($assessment),
             'reportFormats' => VisitorReportArtifact::FORMATS,
+            // The SAME structure the PDF and the PowerPoint render from. The
+            // preview used to walk $version->content itself, which made three
+            // readings of one report and three chances to disagree about what
+            // a missing field meant. Now a figure on this screen is the field
+            // a slide prints.
+            'reportDeck' => $this->deckFor($versions),
         ])->layout('components.layouts.app', [
             'title' => $assessment->company_name.' — health check',
         ]);
@@ -240,6 +250,42 @@ class Show extends Component
         }, $decision === VisitorMatchDecision::Confirmed
             ? 'Recorded as the same business.'
             : 'Recorded as a different business.');
+    }
+
+    /**
+     * The deck for the newest version that has something to show.
+     *
+     * Built from the STORED figures and the STORED narrative, exactly as the
+     * exporters build theirs - this screen computes nothing about a report,
+     * which is the rule the class docblock above states and this keeps.
+     *
+     * Null when there is no version at all. A version that failed or is still
+     * pending still produces a deck: it has figures, and showing a reviewer
+     * the scorecard of a failed draft is more useful than showing them an
+     * empty panel.
+     *
+     * @param  Collection<int, VisitorReportVersion>  $versions
+     */
+    private function deckFor($versions): ?VisitorReportDeck
+    {
+        $version = $versions->first();
+
+        if ($version === null) {
+            return null;
+        }
+
+        $figures = (array) $version->figures;
+
+        if ($figures === []) {
+            return null;
+        }
+
+        $content = (array) $version->content;
+
+        return VisitorReportDeck::build(
+            VisitorReportFigures::fromArray($figures),
+            $content === [] ? null : VisitorReportNarrative::fromArray($content),
+        );
     }
 
     /**

@@ -1873,3 +1873,99 @@ Rate limits and the free allocation are Cloudflare's, not ours: 300 requests per
 minute for text generation, and 10,000 Neurons per day on Workers Free, resetting
 at 00:00 UTC. An exhausted allowance is a readable failure on the row with a
 Retry button beside it, not a silent stall.
+
+---
+
+## ADR-026 — The visitor report is a consulting deck and a management document
+
+**Status:** Accepted
+**Date:** 2026-12-23
+**Supersedes nothing.** Extends ADR-023.
+
+### Context
+
+ADR-023 shipped the visitor health-check report as two files: a PDF and a
+`.pptx`. They were correct — every figure came from the immutable `figures`
+snapshot, nothing identifying left the building, and the two agreed with each
+other. They were also both essentially the same linear document, one of them
+cut into slides. Neither was a thing a consultant would walk into a room with.
+
+Three problems were structural rather than cosmetic:
+
+1. **Three readings of one report.** The PDF and the `.pptx` read
+   `VisitorReportFigures`, but the CRM preview walked `$version->content`
+   itself. Three surfaces, three independent interpretations of what a missing
+   field meant and which question counted as a department's strongest.
+2. **Order was an accident.** `departmentsWeakestFirst()` leaned on PHP 8's
+   stable sort. Two departments on the same score came out in an order no rule
+   decided, and nothing told the reader they were tied.
+3. **Nothing was visual.** No ranked chart, no grid. Thirty-five ratings were
+   presented as prose and tables, which is the format in which a reader
+   notices nothing.
+
+### Decision
+
+**One shared structure: `VisitorReportDeck`.** The CRM preview, the PDF and the
+`.pptx` all render from it. It is built from the stored `figures` and the
+stored `content`, and it **computes no score** — it arranges, compares and
+ranks what the scorer already produced. `HealthCheckScorer` remains the only
+place the arithmetic lives.
+
+**Ties are explicit.** Standard competition ranking: a department's rank is the
+number of departments strictly weaker than it, plus one. Tied departments share
+a rank, the skipped rank is itself the signal, and each names the others.
+
+**Absent is not zero.** A rating of 0 is a real answer from the business. A
+missing narrative field is a report approved before this format existed. The
+deck keeps them apart — `null` for absent, the integer for a rating — and both
+exports say which one they are looking at rather than printing a blank.
+
+**A uniform department has no strongest question.** Where all five ratings are
+equal, "the highest" and "the lowest" are the same question, and printing it
+under both headings is a contradiction. `isUniform()` collapses the pair into
+one statement, and the prompt tells the model so it writes about the department
+instead of about one question twice.
+
+**Charts are drawn, not embedded.** A ranked bar chart and a 7×5 heatmap, both
+built from renderer-agnostic models (`BarChartModel`, `HeatmapModel`) and drawn
+as native shapes in each format. The heatmap aggregates nothing: the instrument
+is exactly one question per department/stage pair, so the 35 cells **are** the
+35 ratings.
+
+**Colour is never the only channel.** The six-step ramp was measured before it
+was used: relative luminance decreases monotonically (0.941 → 0.124), the
+grayscale values are 248, 228, 208, 183, 145, 99, and the chosen ink clears
+4.5:1 contrast at every level. Every cell and every bar also prints its exact
+integer, so the charts read in colour, in grayscale and on a washed-out
+projector.
+
+### Why the PowerPoint has no native `c:chart`
+
+A real OOXML chart would give a reader "Edit Data". It would also mean
+hand-writing a nested `.xlsx` inside the `.pptx` — a zip within a zip — on a
+host with **no `ext-zip`**, with no copy of PowerPoint available to test the
+result against. A malformed chart part does not degrade; it triggers a repair
+prompt, and a deck that asks to be repaired in front of a client is worse than
+one without a chart object.
+
+So: native vector shapes for the heatmap and the bars, and real editable
+PowerPoint tables for the figures. Every text run is editable, every shape is
+movable, the deck always opens, and nothing depends on an extension the target
+host does not have. Revisit only with a `.pptx` validated against actual
+PowerPoint.
+
+### What did not change
+
+Approved reports are not regenerated. The redesign changes how a stored version
+is **rendered**, never the version itself: `figures` stays immutable, approved
+content stays untouched, and a historical report renders through the new deck
+with a plain line saying which sections it predates. Export remains
+render-once-and-reuse, so no download costs an AI call. Downloads stay
+internal-only, authorised on the record and audited. Second-person approval is
+unchanged, as are the QR form and the queue.
+
+The prompt was extended (`visitor-report-v2`) and still contains **no `integer`
+and no `number` field anywhere** — the model is asked for prose, and Laravel
+supplies every figure. Which question is a department's strongest is decided by
+comparing integers in application code; the model is told which question that
+is, so the note and the slide cannot describe different ones.

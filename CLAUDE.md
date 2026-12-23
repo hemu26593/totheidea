@@ -319,6 +319,25 @@ The **visitor health-check report** (ADR-023) carries its own set:
   separates them. `fulfil()` rethrows transient failures for the queue and
   settles permanent ones at once. The job's timeout derives from the
   **configured** visitor provider, never a hard-coded one.
+- **One deck, three surfaces** (ADR-026). `VisitorReportDeck` is the shared
+  structure the CRM preview, the PDF and the `.pptx` all render. It computes no
+  score — it arranges what `HealthCheckScorer` produced. A screen that reads
+  `$version->content` directly is reintroducing the third reading this replaced.
+- **Ties are ranked, not sorted.** Standard competition ranking: rank is the
+  count of strictly weaker departments plus one, so tied departments share a
+  rank and name each other. Do not go back to relying on a stable sort.
+- **Absent is not zero, and a uniform department has no strongest question.** A
+  rating of 0 is an answer; a missing narrative field is a report that predates
+  the format. Where all five ratings in a department are equal, `isUniform()`
+  says so instead of printing one question as both the strongest and the gap.
+- **The heatmap aggregates nothing.** One question per department/stage pair
+  means the 35 cells *are* the 35 ratings. Every cell and bar prints its own
+  integer, and the shading ramp was measured for grayscale and contrast before
+  it was used — colour is never the only channel.
+- **The `.pptx` has no native `c:chart` on purpose.** An embedded chart means a
+  hand-written `.xlsx` inside the `.pptx` with no `ext-zip` and no PowerPoint to
+  verify against, and a malformed chart part triggers a repair prompt rather
+  than degrading. Vector shapes and editable tables instead.
 - **Tokens are recorded, Neurons are not.** Cloudflare does not report Neurons
   on an inference response. Do not derive one, and do not promise a number of
   free reports per day.

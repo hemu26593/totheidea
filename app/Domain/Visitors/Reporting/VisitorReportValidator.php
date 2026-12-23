@@ -93,6 +93,7 @@ class VisitorReportValidator
             $this->checkDepartments($narrative),
             $this->checkStages($narrative),
             $this->checkCitations($narrative, $figures),
+            $this->checkPriorityEvidence($narrative, $figures),
             $this->checkForInventedFigures($narrative),
         );
 
@@ -228,6 +229,71 @@ class VisitorReportValidator
                             $reference,
                         );
                     }
+                }
+            }
+        }
+
+        return $violations;
+    }
+
+    /**
+     * A priority's evidence names real questions OF THIS ASSESSMENT.
+     *
+     * Separate from checkCitations() because the rule is deliberately
+     * different. A department finding may only cite its own department's
+     * questions - a Finance finding citing a Production question is filed under
+     * the wrong heading. A PRIORITY is allowed to cite anything, because the
+     * most useful priorities usually sit across two departments: costing
+     * discipline that shows up in both Finance and Inventory is one problem,
+     * not two. So this checks existence and nothing about ownership.
+     *
+     * What it will not accept is a reference to a question this version does
+     * not have. An invented reference under a priority is the most damaging
+     * kind: it is the part a consultant reads out first, and "as you said in
+     * Q31" about a question nobody was asked ends the conversation.
+     *
+     * Absent evidence_refs is not a violation here. The schema requires the
+     * field on a new draft, so a missing one has already failed layer 1; a
+     * report approved before the field existed is never revalidated.
+     *
+     * @return array<int, string>
+     */
+    private function checkPriorityEvidence(VisitorReportNarrative $narrative, VisitorReportFigures $figures): array
+    {
+        $violations = [];
+
+        $known = array_map(
+            static fn (array $row): string => (string) $row['ref'],
+            $figures->questions,
+        );
+
+        foreach ($narrative->consultationPriorities as $index => $block) {
+            if (! isset($block['evidence_refs'])) {
+                continue;
+            }
+
+            $path = sprintf('$.consultation_priorities[%s].evidence_refs', (string) $index);
+
+            foreach ((array) $block['evidence_refs'] as $ref) {
+                $reference = trim((string) $ref);
+
+                if (VisitorReportFigures::positionOf($reference) === null) {
+                    $violations[] = sprintf(
+                        '%s: [%s] is not a question reference. Expected the form Q1 to Q%d.',
+                        $path,
+                        $reference,
+                        count($figures->questions),
+                    );
+
+                    continue;
+                }
+
+                if (! in_array($reference, $known, true)) {
+                    $violations[] = sprintf(
+                        '%s: [%s] is not a question of this assessment version.',
+                        $path,
+                        $reference,
+                    );
                 }
             }
         }
