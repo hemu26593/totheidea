@@ -49,6 +49,34 @@ final class ManufacturingHealthCheck
     public const TITLE = 'Manufacturing Business Health Check 360°';
 
     /**
+     * WHAT A VISITOR READS. Not what the instrument is called.
+     *
+     * TITLE above is the instrument's recorded name: it is written onto every
+     * published version, carried inside the immutable `figures` snapshot of
+     * every report drafted from one, and printed on the PDF and the deck. A
+     * report approved last month still says it, and must keep saying it.
+     *
+     * This is the name on the public page, which is marketing and may be
+     * changed whenever the client wants a different one. The two are
+     * deliberately separate constants so that changing the page cannot rewrite
+     * what an approved report says it measured.
+     */
+    public const PUBLIC_NAME = 'TOTHEIDEA BUSINESS HEALTH INDEX';
+
+    /**
+     * The client's own line, under the public name.
+     *
+     * Its three numbers are the instrument's actual shape - seven departments,
+     * five management stages, thirty-five questions - and they are written out
+     * rather than interpolated because the client wrote the sentence and its
+     * rhythm is the point. PublicHealthCheckLayoutTest asserts each number
+     * against the published instrument, so this cannot quietly go stale: a
+     * questionnaire that changed shape would fail the suite rather than leave
+     * a wrong figure on the page that sells it.
+     */
+    public const PUBLIC_TAGLINE = '7 Departments. 5 Management Pillars. 35 Questions. 1 Clear Growth Roadmap.';
+
+    /**
      * Which scoring rules apply to a version published from this definition.
      *
      * Recorded on the version and on every score row. Changing a band
