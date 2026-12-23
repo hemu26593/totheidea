@@ -189,16 +189,28 @@
                 </p>
             @endif
 
-            @if ($current->content)
-                @php $summary = $current->content['executive_summary'] ?? []; @endphp
+            {{-- READ FROM THE DECK, NOT FROM THE RAW CONTENT ARRAY.
+                 $reportDeck is the same VisitorReportDeck the PDF and the
+                 PowerPoint render, so a score, a tie or a cited question shown
+                 here is the identical field a slide prints. It also already
+                 knows the difference between a field a report never had and a
+                 rating of zero, which is a distinction this template used to
+                 have to make for itself with ?? '' - and got wrong for a
+                 legitimate 0. --}}
+            @if ($reportDeck?->hasNarrative)
+                <h3 class="text-sm font-semibold text-ink">{{ $reportDeck->headline }}</h3>
+                <p class="mt-2 text-sm leading-relaxed text-ink-2">{{ $reportDeck->overview }}</p>
 
-                <h3 class="text-sm font-semibold text-ink">{{ $summary['headline'] ?? '' }}</h3>
-                <p class="mt-2 text-sm leading-relaxed text-ink-2">{{ $summary['overview'] ?? '' }}</p>
+                @if ($reportDeck->formatNote() !== '')
+                    <p class="mt-2 rounded-md bg-raised px-3 py-2 text-xs text-ink-3">
+                        {{ $reportDeck->formatNote() }}
+                    </p>
+                @endif
 
                 <div class="mt-4 grid gap-4 sm:grid-cols-2">
                     @foreach ([
-                        'What is working' => $summary['strengths'] ?? [],
-                        'Where the risk sits' => $summary['risks'] ?? [],
+                        'What is working' => $reportDeck->strengths,
+                        'Where the risk sits' => $reportDeck->risks,
                     ] as $heading => $items)
                         @if ($items !== [])
                             <div>
@@ -215,46 +227,85 @@
 
                 <details class="mt-4 rounded-md bg-raised px-3 py-2 ring-1 ring-inset ring-line">
                     <summary class="cursor-pointer text-sm font-medium text-ink">
-                        Department findings, stage summary and consultation questions
+                        Department findings, stage summary and consultation priorities
                     </summary>
 
-                    @foreach ($current->content['departments'] ?? [] as $block)
+                    @foreach ($reportDeck->departments as $section)
                         <div class="mt-3 border-t border-line pt-3 first:border-0 first:pt-0">
-                            <p class="text-sm font-semibold text-ink">{{ $block['department'] ?? '' }}</p>
+                            <p class="text-sm font-semibold text-ink">
+                                {{ $section->name() }}
+                                <span class="font-normal text-ink-3">
+                                    &mdash; {{ $section->line->raw }} / {{ $section->line->max }} &middot; {{ $section->line->band }}
+                                </span>
+                            </p>
 
-                            @foreach ($block['findings'] ?? [] as $finding)
-                                <p class="mt-2 text-sm text-ink-2">{{ $finding['observation'] ?? '' }}</p>
-                                @if (($finding['question_refs'] ?? []) !== [])
-                                    <p class="text-xs text-ink-3">
-                                        Based on {{ implode(', ', $finding['question_refs']) }}
-                                    </p>
+                            @if ($section->isUniform())
+                                <p class="mt-2 text-xs text-ink-3">{{ $section->uniformNote() }}</p>
+                            @else
+                                <p class="mt-2 text-xs text-ink-3">
+                                    Strongest {{ $section->strongest->ref }} ({{ $section->strongest->score() }})
+                                    &middot;
+                                    Weakest {{ $section->gap->ref }} ({{ $section->gap->score() }})
+                                </p>
+                            @endif
+
+                            @foreach ($section->findings as $finding)
+                                <p class="mt-2 text-sm text-ink-2">{{ $finding->observation }}</p>
+                                @if ($finding->questionRefs !== [])
+                                    <p class="text-xs text-ink-3">Based on {{ $finding->citation() }}</p>
                                 @endif
                             @endforeach
 
-                            @foreach ($block['actions'] ?? [] as $action)
-                                <p class="mt-2 text-sm text-ink">{{ $action['action'] ?? '' }}</p>
-                                <p class="text-xs text-ink-3">Why now: {{ $action['why_now'] ?? '' }}</p>
-                            @endforeach
+                            @if ($section->discussionQuestion !== null)
+                                <p class="mt-2 text-sm text-ink">&ldquo;{{ $section->discussionQuestion }}&rdquo;</p>
+                            @endif
+
+                            @if ($section->nextAction !== null)
+                                <p class="mt-2 text-sm text-ink">{{ $section->nextAction }}</p>
+                                @if ($section->nextActionWhyNow !== null)
+                                    <p class="text-xs text-ink-3">Why now: {{ $section->nextActionWhyNow }}</p>
+                                @endif
+                            @endif
                         </div>
                     @endforeach
 
-                    @foreach ($current->content['stages'] ?? [] as $block)
+                    @foreach ($reportDeck->stages as $line)
+                        @php $stageSummary = $reportDeck->stageSummaries[$line->dimension] ?? null; @endphp
                         <div class="mt-3 border-t border-line pt-3">
-                            <p class="text-sm font-semibold text-ink">{{ $block['stage'] ?? '' }}</p>
-                            <p class="mt-1 text-sm text-ink-2">{{ $block['summary'] ?? '' }}</p>
+                            <p class="text-sm font-semibold text-ink">
+                                {{ $line->dimension }}
+                                <span class="font-normal text-ink-3">
+                                    &mdash; {{ $line->raw }} / {{ $line->max }} &middot; {{ $line->band }}
+                                </span>
+                            </p>
+                            @if ($stageSummary !== null)
+                                <p class="mt-1 text-sm text-ink-2">{{ $stageSummary }}</p>
+                            @endif
                         </div>
                     @endforeach
 
-                    @if (($current->content['consultation_priorities'] ?? []) !== [])
+                    @if ($reportDeck->priorityActions !== [])
                         <div class="mt-3 border-t border-line pt-3">
                             <p class="text-xs font-semibold uppercase tracking-wide text-ink-3">
-                                Priority consultation questions
+                                Priority actions
                             </p>
-                            <ol class="mt-2 space-y-2">
-                                @foreach ($current->content['consultation_priorities'] as $priority)
+                            <ol class="mt-2 space-y-3">
+                                @foreach ($reportDeck->priorityActions as $action)
                                     <li class="text-sm text-ink-2">
-                                        <span class="text-ink">{{ $priority['question'] ?? '' }}</span>
-                                        <span class="block text-xs text-ink-3">{{ $priority['why'] ?? '' }}</span>
+                                        <span class="text-ink">{{ $action->question }}</span>
+                                        <span class="block text-xs text-ink-3">{{ $action->why }}</span>
+                                        @if ($action->hasEvidence())
+                                            <span class="block text-xs text-ink-3">Evidence: {{ $action->citation() }}</span>
+                                        @endif
+                                        @if ($action->ownerRole !== null)
+                                            <span class="block text-xs text-ink-3">Suggested owner: {{ $action->ownerRole }}</span>
+                                        @endif
+                                        @if ($action->firstStep !== null)
+                                            <span class="block text-xs text-ink-3">First step: {{ $action->firstStep }}</span>
+                                        @endif
+                                        @if ($action->followUpMeasure !== null)
+                                            <span class="block text-xs text-ink-3">Follow-up: {{ $action->followUpMeasure }}</span>
+                                        @endif
                                     </li>
                                 @endforeach
                             </ol>

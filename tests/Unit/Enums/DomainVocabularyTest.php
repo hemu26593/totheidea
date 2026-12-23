@@ -235,6 +235,15 @@ class DomainVocabularyTest extends TestCase
             'DepartmentPriority.php',
             'HealthBand.php',
             'HealthCheckDepartment.php',
+            // ADR-026. The three provenance labels a visitor report prints
+            // against every element it shows: a figure this system
+            // calculated, an AI interpretation of that figure, and a proposed
+            // next step. A closed set on purpose - a fourth would be a new
+            // kind of claim the report makes about itself, which is a
+            // decision, not a label. It belongs to the visitor module rather
+            // than the BMP vocabulary: nothing outside a visitor report has
+            // ever needed to say where a number came from.
+            'ReportElementSource.php',
             'StageInterpretation.php',
             // ADR-020. What a person concluded about a possible repeat. Two
             // cases and no third: "nobody has looked yet" is the absence of a
@@ -258,9 +267,9 @@ class DomainVocabularyTest extends TestCase
 
         $this->assertCount(17, $bmp, 'The BMP vocabulary is 15 domain enums plus UserRole and AuditAction.');
         $this->assertCount(
-            7,
+            8,
             $visitors,
-            'The visitor module declares seven enums and reuses ProductivityStage and AiApprovalDecision.',
+            'The visitor module declares eight enums and reuses ProductivityStage and AiApprovalDecision.',
         );
     }
 

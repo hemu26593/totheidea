@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\Visitors;
 
 use App\Domain\Visitors\ManufacturingHealthCheck;
+use App\Domain\Visitors\Reporting\Deck\VisitorReportDeck;
 use App\Domain\Visitors\Reporting\VisitorReportFigures;
 use App\Domain\Visitors\Reporting\VisitorReportService;
 use App\Domain\Visitors\VisitorAssessmentService;
@@ -166,19 +167,86 @@ class VisitorReportScenario
                     'question' => 'How do you decide today whether a given product is profitable?',
                     'why' => 'The ratings place costing below the rest of the finance answers, so this '
                         .'is where a conversation will find the most to work with.',
+                    'evidence_refs' => array_slice($figures->referencesFor(
+                        HealthCheckDepartment::Finance->value,
+                    ), 0, 2),
+                    'owner_role' => 'finance manager',
+                    'first_step' => 'Pick the three highest-volume products and work out what each '
+                        .'one actually costs to make, using last month\'s real figures.',
+                    'follow_up_measure' => 'Number of products with a current costed sheet',
                 ],
                 [
                     'question' => 'Where in the process is a defect usually caught?',
                     'why' => 'The quality answers suggest inspection happens after the fact rather '
                         .'than in-process, which changes what a fix would look like.',
+                    'evidence_refs' => array_slice($figures->referencesFor(
+                        HealthCheckDepartment::Quality->value,
+                    ), 0, 2),
+                    'owner_role' => 'quality lead',
+                    'first_step' => 'Record, for one month, the stage at which each rejection is '
+                        .'first noticed.',
+                    'follow_up_measure' => 'Share of rejections caught in-process rather than at '
+                        .'final inspection',
                 ],
                 [
                     'question' => 'Which decisions still need you personally before they can be made?',
                     'why' => 'Several autopilot answers describe informal systems, and this question '
                         .'tests how far that reaches into daily work.',
+                    'evidence_refs' => array_slice($figures->referencesFor(
+                        HealthCheckDepartment::Autopilot->value,
+                    ), 0, 2),
+                    'owner_role' => 'owner',
+                    'first_step' => 'List every approval that currently waits on the owner and mark '
+                        .'the ones a department head could already make.',
+                    'follow_up_measure' => 'Count of approvals still routed through the owner',
                 ],
             ],
         ];
+    }
+
+    /**
+     * A narrative in the SHAPE APPROVED REPORTS ALREADY HAVE - the v1 schema,
+     * before the deck redesign.
+     *
+     * This is what sits in visitor_report_versions.content for every report
+     * approved before this change: findings and actions and stage summaries,
+     * but no strength note, no gap note, no discussion question, and
+     * priorities with nothing but a question and its reasoning.
+     *
+     * It is kept deliberately, because "historical reports keep working" is a
+     * claim that needs a fixture to be worth anything. The deck must render
+     * one of these without inventing the missing parts and without mistaking
+     * an absent field for a zero, and only a real v1 document proves it does.
+     *
+     * It is never validated: the v2 schema requires fields this does not have,
+     * and an already-approved report is never revalidated. That asymmetry is
+     * the point - the validator guards what is being WRITTEN, the deck renders
+     * what was written.
+     *
+     * @return array<string, mixed>
+     */
+    public function legacyNarrative(): array
+    {
+        $narrative = $this->narrative();
+
+        foreach ($narrative['departments'] as $i => $block) {
+            unset(
+                $narrative['departments'][$i]['strength_note'],
+                $narrative['departments'][$i]['gap_note'],
+                $narrative['departments'][$i]['discussion_question'],
+            );
+        }
+
+        foreach ($narrative['consultation_priorities'] as $i => $block) {
+            unset(
+                $narrative['consultation_priorities'][$i]['evidence_refs'],
+                $narrative['consultation_priorities'][$i]['owner_role'],
+                $narrative['consultation_priorities'][$i]['first_step'],
+                $narrative['consultation_priorities'][$i]['follow_up_measure'],
+            );
+        }
+
+        return $narrative;
     }
 
     /**
@@ -205,8 +273,34 @@ class VisitorReportScenario
     {
         $refs = $figures->referencesFor($department->value);
 
+        $deck = VisitorReportDeck::build($figures);
+        $section = $deck->section($department->value);
+
         return [
             'department' => $department->value,
+            // Written about the questions the SYSTEM picked as highest and
+            // lowest rated, exactly as the prompt instructs a model to, so the
+            // fixture exercises the same agreement the slide depends on.
+            'strength_note' => match (true) {
+                $section === null => 'This area has a practice in place that the rest can be built on.',
+                // A department rated the same across all five questions has no
+                // strongest question, and the prompt tells a model so. The
+                // fixture answers the way a conforming model would, or it
+                // would be testing a response nothing will ever send.
+                $section->isUniform() => 'The whole area sits at one level, which means the habits '
+                    .'here are at least consistent and can be moved together.',
+                default => 'The answer to '.$section->strongest->ref.' describes a routine that is '
+                    .'already in place, which is what makes the rest of this area improvable.',
+            },
+            'gap_note' => match (true) {
+                $section === null => 'The weakest answer here depends on memory rather than a routine.',
+                $section->isUniform() => 'Nothing in this area is further ahead than the rest, so '
+                    .'there is no internal example to copy from.',
+                default => 'The answer to '.$section->gap->ref.' is where the work currently '
+                    .'depends on someone remembering, which costs time and makes the outcome uneven.',
+            },
+            'discussion_question' => 'Who currently decides what good looks like in this area, and '
+                .'how would they know if it slipped?',
             'findings' => [
                 [
                     'observation' => 'The answers in this area describe practices that work but are '

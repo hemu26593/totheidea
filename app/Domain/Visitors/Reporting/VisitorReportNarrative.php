@@ -28,9 +28,9 @@ final readonly class VisitorReportNarrative
 {
     /**
      * @param  array{headline: string, overview: string, strengths: array<int, string>, risks: array<int, string>}  $executiveSummary
-     * @param  array<int, array{department: string, findings: array<int, array{observation: string, question_refs: array<int, string>}>, actions: array<int, array{action: string, why_now: string}>}>  $departments
+     * @param  array<int, array{department: string, findings: array<int, array{observation: string, question_refs: array<int, string>}>, actions: array<int, array{action: string, why_now: string}>, strength_note?: string, gap_note?: string, discussion_question?: string}>  $departments
      * @param  array<int, array{stage: string, summary: string}>  $stages
-     * @param  array<int, array{question: string, why: string}>  $consultationPriorities
+     * @param  array<int, array{question: string, why: string, evidence_refs?: array<int, string>, owner_role?: string, first_step?: string, follow_up_measure?: string}>  $consultationPriorities
      */
     public function __construct(
         public array $executiveSummary,
@@ -162,6 +162,18 @@ final readonly class VisitorReportNarrative
                 $out["departments[{$name}].actions[{$a}].action"] = (string) ($action['action'] ?? '');
                 $out["departments[{$name}].actions[{$a}].why_now"] = (string) ($action['why_now'] ?? '');
             }
+
+            // The slide-level fields. Absent on a report approved before the
+            // deck format, which is why each is read defensively rather than
+            // assumed - but when present they are model-written prose and must
+            // face the same fabrication scan as everything else. A rule
+            // enforced on the summary and skipped on the gap note is not a
+            // rule.
+            foreach (['strength_note', 'gap_note', 'discussion_question'] as $field) {
+                if (isset($block[$field])) {
+                    $out["departments[{$name}].{$field}"] = (string) $block[$field];
+                }
+            }
         }
 
         foreach ($this->stages as $block) {
@@ -172,6 +184,16 @@ final readonly class VisitorReportNarrative
         foreach ($this->consultationPriorities as $i => $block) {
             $out["consultation_priorities[{$i}].question"] = (string) ($block['question'] ?? '');
             $out["consultation_priorities[{$i}].why"] = (string) ($block['why'] ?? '');
+
+            // follow_up_measure is the field most likely to smuggle a figure
+            // in - "rejection rate below 2%" reads like a measure and is
+            // actually a target nobody agreed to - so it is scanned like the
+            // rest.
+            foreach (['owner_role', 'first_step', 'follow_up_measure'] as $field) {
+                if (isset($block[$field])) {
+                    $out["consultation_priorities[{$i}].{$field}"] = (string) $block[$field];
+                }
+            }
         }
 
         return $out;
